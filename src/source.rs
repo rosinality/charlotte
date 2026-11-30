@@ -10,6 +10,8 @@ pub enum Action {
     Open(PathBuf),
     /// Quit charlotte (it has no Dock icon or menu bar to quit from).
     Quit,
+    /// Open a mode (Translate, Grammar, …) with an empty text field.
+    Mode(String),
 }
 
 #[derive(Clone, Debug)]
@@ -42,20 +44,40 @@ pub fn run(action: &Action) -> std::io::Result<()> {
             std::thread::spawn(move || child.wait());
             Ok(())
         }
-        Action::Quit => Ok(()),
+        Action::Quit | Action::Mode(_) => Ok(()),
     }
 }
 
-/// charlotte's own commands.
-pub struct Commands;
+/// charlotte's own commands: its modes, and Quit.
+pub struct Commands {
+    items: Vec<(String, String, Action)>,
+}
+
+impl Commands {
+    pub fn new(config: &crate::config::Config) -> Self {
+        let mut items: Vec<(String, String, Action)> = config
+            .modes
+            .iter()
+            .map(|m| {
+                let subtitle = match &m.hotkey {
+                    Some(key) => format!("Charlotte · {key}"),
+                    None => "Charlotte".into(),
+                };
+                (m.title.clone(), subtitle, Action::Mode(m.id.clone()))
+            })
+            .collect();
+        items.push(("Quit Charlotte".into(), "Charlotte".into(), Action::Quit));
+        Self { items }
+    }
+}
 
 impl Source for Commands {
     fn query(&self, query: &str) -> Vec<Item> {
         let mut q = crate::matcher::Query::new(query);
-        [("Quit Charlotte", Action::Quit)]
-            .into_iter()
-            .filter_map(|(title, action)| {
-                Some(Item { title: title.into(), subtitle: "Charlotte".into(), score: q.score(title)?, action })
+        self.items
+            .iter()
+            .filter_map(|(title, subtitle, action)| {
+                Some(Item { title: title.clone(), subtitle: subtitle.clone(), score: q.score(title)?, action: action.clone() })
             })
             .collect()
     }

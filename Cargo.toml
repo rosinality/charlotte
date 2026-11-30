@@ -15,11 +15,21 @@ unicode-normalization = "0.1"
 futures = "0.3"
 dirs = "6"
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+# Streaming HTTP to the model APIs, on a worker thread (no async runtime needed).
+ureq = { version = "3", features = ["json"] }
+# Word diff for grammar corrections.
+similar = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray", "NSDictionary", "NSValue", "NSData"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder", "NSPasteboard", "NSPasteboardItem"] }
+# API keys in the Keychain (charlotte's own items; outil's are copied over once).
+security-framework = "3"
 
 # gpui-kit builds GPUI at opt-level 3 even in dev; mirror it so debug builds aren't painfully slow.
 [profile.dev.package.gpui-pre]

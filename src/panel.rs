@@ -1,30 +1,34 @@
-//! The quick-access panel: a search field over a list of results.
+//! The quick-access panel: a search field over a list of results, or one
+//! mode's result view (src/command.rs).
 //!
 //! It is a GPUI `PopUp` window (an NSPanel at popup level on every Space).
 //! Opening it makes charlotte the active app, as Spotlight, Alfred and
 //! Raycast do: macOS gives the input method (Caps Lock switching, Hangul
 //! composition) only to the active app, and without it GPUI's field gets
-//! bare jamo (ㄱㅖ instead of 계). Closing it with Esc or the hotkey hands
+//! bare jamo (ㄱㅖ instead of 계). Closing it with Esc or a hotkey hands
 //! focus back to the app you were in; launching something or clicking into
 //! another app leaves focus there.
 //!
-//! Keys: type to filter, ↑ ↓ (or ⌃P ⌃N) to choose, ↩ to run, Esc to close.
-//! Clicking elsewhere closes it too.
+//! Search keys: type to filter, ↑ ↓ (or ⌃P ⌃N) to choose, ↩ to run, Esc to
+//! close. Clicking elsewhere closes it too.
 
+use crate::command::{CommandEvent, CommandView, ConfigStore};
 use crate::log;
 use crate::source::{self, Action, Item, Source};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Root};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 actions!(charlotte_panel, [SelectPrev, SelectNext, Dismiss]);
 
 const CONTEXT: &str = "Panel";
 const WIDTH: f32 = 680.;
-const HEIGHT: f32 = 420.;
+const HEIGHT: f32 = 460.;
 const ROW_HEIGHT: f32 = 44.;
 const MAX_RESULTS: usize = 50;
 
@@ -45,32 +49,68 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// What a hotkey asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    Search,
+    /// A mode, by id, on the selected text.
+    Mode(String),
+}
+
 /// What the hotkey saw before the panel opened.
 #[derive(Clone, Debug)]
 pub struct Opened {
     pub at: Instant,
-    /// The app that was frontmost (name and pid): where a selection would be
-    /// read from and where results get pasted back, later.
+    /// The app that was frontmost (name and pid): where the selection was
+    /// read from and where a result is pasted back.
     pub frontmost: Option<(String, i32)>,
+    pub intent: Intent,
+    /// The selected text, read before charlotte activated.
+    pub selection: Option<String>,
+    /// Whether charlotte may read the selection (Accessibility).
+    pub trusted: bool,
 }
 
-/// The open panel's window, if any, and the pid of the app that was
-/// frontmost before it (focus goes back there on Esc).
-struct PanelWindow(Option<(AnyWindowHandle, Option<i32>)>);
+#[derive(Clone)]
+struct OpenPanel {
+    handle: AnyWindowHandle,
+    /// The app to hand focus back to.
+    previous: Option<i32>,
+    panel: WeakEntity<Panel>,
+}
+
+/// The open panel, if any.
+struct PanelWindow(Option<OpenPanel>);
 impl Global for PanelWindow {}
 
 pub struct Sources(pub Arc<Vec<Box<dyn Source>>>);
 impl Global for Sources {}
 
-pub fn is_open(cx: &App) -> bool {
-    cx.try_global::<PanelWindow>().is_some_and(|w| w.0.is_some())
+fn current(cx: &App) -> Option<OpenPanel> {
+    cx.try_global::<PanelWindow>().and_then(|w| w.0.clone())
 }
 
-/// The hotkey: open the panel, or close it when it is open.
+pub fn is_open(cx: &App) -> bool {
+    current(cx).is_some()
+}
+
+/// A hotkey: open the panel; when it is open, close it, or switch to the
+/// hotkey's mode if it shows something else.
 pub fn toggle(opened: Opened, cx: &mut App) {
-    if let Some((handle, _)) = cx.try_global::<PanelWindow>().and_then(|w| w.0) {
+    if let Some(open) = current(cx) {
+        let showing = open.panel.upgrade().map(|p| p.read(cx).intent(cx));
+        if let Intent::Mode(id) = &opened.intent {
+            if showing.as_ref() != Some(&opened.intent) {
+                log!("hotkey: switch to {id}");
+                let (id, panel) = (id.clone(), open.panel.clone());
+                let _ = open.handle.update(cx, |_, window, cx| {
+                    let _ = panel.update(cx, |panel, cx| panel.show_mode(&id, None, false, window, cx));
+                });
+                return;
+            }
+        }
         log!("hotkey: close");
-        close(handle, true, cx);
+        close(true, cx);
         return;
     }
     open(opened, cx);
@@ -78,14 +118,14 @@ pub fn toggle(opened: Opened, cx: &mut App) {
 
 /// Close the panel; with `restore`, give focus back to the app that was
 /// frontmost before it.
-fn close(handle: AnyWindowHandle, restore: bool, cx: &mut App) {
-    let previous = cx.try_global::<PanelWindow>().and_then(|w| w.0).and_then(|(_, pid)| pid);
+fn close(restore: bool, cx: &mut App) {
+    let Some(open) = current(cx) else { return };
     cx.set_global(PanelWindow(None));
     // Closing from inside the window's own update would fail; do it fresh.
     cx.spawn(async move |cx| {
-        let _ = cx.update_window(handle, |_, window, _| window.remove_window());
+        let _ = cx.update_window(open.handle, |_, window, _| window.remove_window());
         if restore {
-            if let Some(pid) = previous.filter(|&pid| pid != std::process::id() as i32) {
+            if let Some(pid) = open.previous.filter(|&pid| pid != std::process::id() as i32) {
                 log!("focus back to pid {pid}");
                 crate::activate_pid(pid);
             }
@@ -94,8 +134,33 @@ fn close(handle: AnyWindowHandle, restore: bool, cx: &mut App) {
     .detach();
 }
 
+/// Close, give focus back, and paste `text` over the selection there (⌘V),
+/// putting the clipboard back afterwards. Without Accessibility, or with no
+/// app to go back to, the text is left on the clipboard.
+fn close_and_paste(text: String, cx: &mut App) {
+    let previous = current(cx).and_then(|o| o.previous).filter(|&pid| pid != std::process::id() as i32);
+    let snapshot = crate::selection::Snapshot::take();
+    crate::selection::set_clipboard_text(&text);
+    close(false, cx);
+    let Some(pid) = previous.filter(|_| crate::selection::is_trusted()) else {
+        log!("replace: no app or no Accessibility; result left on the clipboard");
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let timer = |ms| cx.background_executor().timer(Duration::from_millis(ms));
+        timer(30).await;
+        crate::activate_pid(pid);
+        timer(150).await;
+        crate::selection::send_paste();
+        log!("replace: pasted into pid {pid}");
+        timer(500).await;
+        snapshot.restore();
+    })
+    .detach();
+}
+
 fn open(opened: Opened, cx: &mut App) {
-    log!("hotkey: open (frontmost before: {:?})", opened.frontmost);
+    log!("hotkey: open {:?} (frontmost before: {:?})", opened.intent, opened.frontmost);
     let display = cx.primary_display();
     let screen = display.as_ref().map(|d| d.bounds());
     let size = size(px(WIDTH), px(HEIGHT));
@@ -107,6 +172,8 @@ fn open(opened: Opened, cx: &mut App) {
     let sources = cx.global::<Sources>().0.clone();
     let previous = opened.frontmost.as_ref().map(|(_, pid)| *pid);
     let quiet = std::env::var_os("CHARLOTTE_QUIET").is_some();
+    let created: Rc<RefCell<Option<WeakEntity<Panel>>>> = Rc::default();
+    let slot = created.clone();
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -121,19 +188,22 @@ fn open(opened: Opened, cx: &mut App) {
         },
         move |window, cx| {
             let panel = cx.new(|cx| Panel::new(sources, opened, window, cx));
+            *slot.borrow_mut() = Some(panel.downgrade());
             cx.new(|cx| Root::new(panel, window, cx))
         },
     );
-    match result {
-        Ok(handle) => {
-            cx.set_global(PanelWindow(Some((handle.into(), previous))));
+    let panel = created.borrow_mut().take();
+    match (result, panel) {
+        (Ok(handle), Some(panel)) => {
+            cx.set_global(PanelWindow(Some(OpenPanel { handle: handle.into(), previous, panel })));
             if !quiet {
                 // For the input method; see the module comment.
                 cx.activate(true);
             }
             log_frontmost_later(cx);
         }
-        Err(e) => log!("open window failed: {e:#}"),
+        (Err(e), _) => log!("open window failed: {e:#}"),
+        (Ok(_), None) => log!("open window: no panel"),
     }
 }
 
@@ -141,10 +211,16 @@ fn open(opened: Opened, cx: &mut App) {
 /// unless CHARLOTTE_QUIET).
 fn log_frontmost_later(cx: &mut App) {
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+        cx.background_executor().timer(Duration::from_millis(300)).await;
         let _ = cx.update(|_| log!("frontmost 300 ms after open: {:?}", crate::frontmost_app()));
     })
     .detach();
+}
+
+enum Screen {
+    Search,
+    /// The view, and the subscription to its events (kept alive here).
+    Command(Entity<CommandView>, #[allow(dead_code)] Subscription),
 }
 
 pub struct Panel {
@@ -154,6 +230,7 @@ pub struct Panel {
     selected: usize,
     query: String,
     scroll: UniformListScrollHandle,
+    screen: Screen,
     opened: Opened,
     first_frame: bool,
     was_active: bool,
@@ -194,26 +271,83 @@ impl Panel {
                 this.was_active = active;
             }),
         ];
-        input.update(cx, |input, cx| {
-            // Smoke tests: start with a query (the observer above filters it).
-            if let Ok(query) = std::env::var("CHARLOTTE_QUERY") {
-                input.set_value(query, window, cx);
-            }
-            input.focus(window, cx);
-        });
-        Self {
+        let mut this = Self {
             input,
             sources,
             items: vec![],
             selected: 0,
             query: String::new(),
             scroll: UniformListScrollHandle::new(),
-            opened,
+            screen: Screen::Search,
+            opened: opened.clone(),
             first_frame: false,
             was_active: false,
             rows_logged: false,
             _subscriptions: subscriptions,
+        };
+        match &opened.intent {
+            Intent::Mode(id) => this.show_mode(id, opened.selection.clone(), true, window, cx),
+            Intent::Search => {
+                this.input.update(cx, |input, cx| {
+                    // Smoke tests: start with a query (the observer above filters it).
+                    if let Ok(query) = std::env::var("CHARLOTTE_QUERY") {
+                        input.set_value(query, window, cx);
+                    }
+                    input.focus(window, cx);
+                });
+            }
         }
+        this
+    }
+
+    fn intent(&self, cx: &App) -> Intent {
+        match &self.screen {
+            Screen::Search => Intent::Search,
+            Screen::Command(view, _) => Intent::Mode(view.read(cx).mode_id().to_string()),
+        }
+    }
+
+    /// Show a mode. From a hotkey, `text` is the selection and Esc closes;
+    /// already showing a mode, it switches mode on the same text.
+    fn show_mode(&mut self, id: &str, text: Option<String>, from_hotkey: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let config = cx.global::<ConfigStore>().0.clone();
+        let Some(index) = config.modes.iter().position(|m| m.id == id) else {
+            log!("no mode {id}");
+            return;
+        };
+        if let Screen::Command(view, _) = &self.screen {
+            view.update(cx, |view, cx| view.set_mode(index, cx));
+            return;
+        }
+        let target = self
+            .opened
+            .frontmost
+            .as_ref()
+            .filter(|(_, pid)| *pid != std::process::id() as i32)
+            .map(|(name, _)| name.clone());
+        let view = cx.new(|cx| {
+            let mut view = CommandView::new(index, text, target, window, cx);
+            view.esc_closes = from_hotkey;
+            view
+        });
+        let sub = cx.subscribe_in(&view, window, |this: &mut Self, view, event: &CommandEvent, window, cx| match event {
+            CommandEvent::Back => {
+                if view.read(cx).esc_closes {
+                    this.dismiss(true, window, cx);
+                } else {
+                    this.screen = Screen::Search;
+                    this.input.update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                }
+            }
+            CommandEvent::Copied => this.dismiss(true, window, cx),
+            CommandEvent::Replace(text) => {
+                let text = text.clone();
+                close_and_paste(text, cx);
+            }
+        });
+        self.screen = Screen::Command(view, sub);
+        cx.notify();
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -252,20 +386,20 @@ impl Panel {
     /// Close this panel (if it is still the open one); `restore` gives focus
     /// back to the previous app.
     fn dismiss(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = window.window_handle();
-        if cx.try_global::<PanelWindow>().and_then(|w| w.0).map(|(h, _)| h) == Some(handle) {
-            close(handle, restore, cx);
+        if current(cx).map(|o| o.handle) == Some(window.window_handle()) {
+            close(restore, cx);
         }
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(self.selected).cloned() else { return };
         log!("run {:?} ({:?})", item.title, item.action);
-        // The launched app takes focus itself.
-        self.dismiss(false, window, cx);
         match &item.action {
+            Action::Mode(id) => self.show_mode(id, None, false, window, cx),
             Action::Quit => cx.quit(),
             action => {
+                // The launched app takes focus itself.
+                self.dismiss(false, window, cx);
                 if let Err(e) = source::run(action) {
                     log!("run failed: {e}");
                 }
@@ -301,23 +435,11 @@ impl Panel {
             )
             .into_any_element()
     }
-}
 
-impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.first_frame {
-            self.first_frame = true;
-            log!("first render {} ms after hotkey", self.opened.at.elapsed().as_millis());
-        }
+    fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let count = self.items.len();
-        let status = if self.query.trim().is_empty() {
-            None
-        } else if count == 0 {
-            Some("Nothing found")
-        } else {
-            None
-        };
+        let status = (!self.query.trim().is_empty() && count == 0).then_some("Nothing found");
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_prev))
@@ -326,9 +448,6 @@ impl Render for Panel {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .px_3()
@@ -362,5 +481,46 @@ impl Render for Panel {
                         )
                     }),
             )
+            .into_any_element()
+    }
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.first_frame {
+            self.first_frame = true;
+            log!("first render {} ms after hotkey", self.opened.at.elapsed().as_millis());
+        }
+        let theme = cx.theme();
+        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        // A mode opened by its hotkey without Accessibility can't see the selection.
+        let needs_access = matches!(self.opened.intent, Intent::Mode(_)) && !self.opened.trusted;
+        let content = match &self.screen {
+            Screen::Search => self.render_search(cx),
+            Screen::Command(view, _) => view.clone().into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .when(needs_access, |d| {
+                d.child(
+                    div()
+                        .id("access")
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(border)
+                        .text_size(px(12.))
+                        .text_color(muted)
+                        .cursor_pointer()
+                        .on_click(|_, _, _| crate::selection::request_access())
+                        .child("Allow Charlotte under Privacy & Security › Accessibility to read the selection (click here)."),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

@@ -5,21 +5,47 @@ The goal is to subsume Spotlight-style app launching and give outil, louise,
 lisette and liane one place to be reached from.
 
 ```
-cargo run --release              # runs in the background (no Dock icon, no menu bar)
-cargo run --release -- --show    # ...and opens the panel right away
+scripts/bundle.sh --install   # build dist/Charlotte.app, copy it to ~/Applications, launch it
+cargo run --release           # or run the bare binary (Accessibility then belongs to your terminal)
 ```
 
-Press **⌘⇧Space** anywhere (`CHARLOTTE_HOTKEY="ctrl+alt+k" cargo run …` to change it)
-to open the panel. Press it again to close it.
+Quit outil first: charlotte takes over its hotkeys.
+
+| Hotkey | |
+|---|---|
+| **⌘⇧Space** | search apps and commands |
+| **⌥Space** | Translate the selection |
+| **⌥⇧Space** | check the selection's grammar |
+
+Pressing the same hotkey again closes the panel. A mode's hotkey while the panel is open switches to that mode.
+
+**Search:** type to filter apps and commands. You can type English, the Korean display name, or Spotlight's alternate names ("browser", 사파리). ↑ ↓ (or ⌃P ⌃N) choose, ↩ runs, and Esc or a click elsewhere closes. Choosing "Translate" or "Grammar" opens that mode with an empty field to type or paste into. To quit, search for "Quit Charlotte".
+
+**Modes** (outil's Translate and Grammar):
 
 | Key | |
 |---|---|
-| type | filter apps and commands (English, Korean display name, or Spotlight's alternate names: "browser", 사파리) |
-| ↑ ↓, ⌃P ⌃N | choose |
-| ↩ / click | run |
-| Esc, click elsewhere | close |
+| ⌘↩ | run (again, even when a saved result was shown) |
+| ⌘1 … ⌘5 | switch mode on the same text |
+| ⌘⇧C | copy the result and close |
+| ⌘⇧↩ | replace the selection in the app it came from |
+| Esc | close (from a hotkey) or back to search |
 
-To quit, search for "Quit Charlotte".
+Grammar results show as a word diff. Finished results are saved to
+`~/Library/Application Support/charlotte/history.json`; outil's history is imported on first run. Selecting
+text that already has a saved result in that mode shows the saved result.
+
+## Setup
+
+- **Accessibility:** on first launch, allow Charlotte under System Settings › Privacy & Security ›
+  Accessibility. It's needed to read the selection and paste results back. `scripts/bundle.sh` signs the app with
+  your Apple Development certificate (or `CHARLOTTE_SIGN_IDENTITY`), so the permission lasts across rebuilds.
+- **API keys:** `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`, or charlotte's Keychain items. On first use, charlotte copies
+  outil's keys from the Keychain, and macOS asks once.
+- **Config:** `~/Library/Application Support/charlotte/config.toml` is written on first run, starting from outil's
+  models and languages. It holds the hotkeys, languages, history on/off, and the modes. Each mode has an id, a title, a
+  hotkey, a model (`claude-…` or `gemini-…`), an effort level, a task verb, a `diff` flag and instructions with
+  `{language}`/`{fallback}`. A new mode added there shows up in search and gets ⌘N.
 
 ## How it works
 
@@ -33,6 +59,10 @@ To quit, search for "Quit Charlotte".
 - **Apps:** every `.app` under `/Applications`, `/System/Applications`, the Safari cryptex,
   CoreServices/Applications and `~/Applications` (three folders deep, never inside a bundle).
   Names come from Spotlight metadata (`kMDItemDisplayName`, `kMDItemAlternateNames`).
+- **Modes** (`src/command.rs`, `src/config.rs`, `src/llm.rs`, `src/diff.rs`): outil's prompts and word diff,
+  streamed over raw HTTP (Claude Messages API with `effort` and the refusal fallback; Gemini SSE) on a worker thread.
+- **Selection** (`src/selection.rs`): read at hotkey time, before charlotte activates. It tries Accessibility first,
+  then ⌘C with the clipboard restored. Replace pastes with ⌘V into the previous app and restores the clipboard.
 - **Matching** (`src/matcher.rs`): nucleo fuzzy score plus a bonus when the query starts the
   name or one of its words; everything NFC.
 
@@ -49,4 +79,6 @@ To quit, search for "Quit Charlotte".
 CHARLOTTE_QUIET=1 CHARLOTTE_HOTKEY=ctrl+alt+shift+f12 ./target/release/charlotte --bench-open
 ```
 
-This opens and closes the panel six times and logs the time to first render.
+This opens and closes the panel six times and logs the time to first render. For a mode, without the network:
+set `HOME` to a scratch folder whose config uses `model = "test-echo"`, then run
+`CHARLOTTE_QUIET=1 CHARLOTTE_TEXT="I has a pen." ./target/release/charlotte --show=grammar`.
