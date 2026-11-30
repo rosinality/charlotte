@@ -118,6 +118,26 @@ impl Default for Config {
     }
 }
 
+/// Write settings added in later versions into an older config.toml, at the
+/// top with their defaults, so they are there to edit (a key written below
+/// the `[[modes]]` tables would belong to the last mode and be ignored).
+fn add_missing_settings(path: &std::path::Path, text: &str) {
+    let Ok(toml::Value::Table(table)) = text.parse::<toml::Value>() else { return };
+    let defaults = Config::default();
+    let wanted: [(&str, String); 4] = [
+        ("actions_hotkey", format!("{:?}", defaults.actions_hotkey.unwrap_or_default())),
+        ("appearance", format!("{:?}", defaults.appearance)),
+        ("opacity", format!("{}", defaults.opacity)),
+        ("blur", format!("{}", defaults.blur)),
+    ];
+    for (key, value) in wanted.iter().rev() {
+        if !table.contains_key(*key) {
+            save_setting_in(path, key, value);
+            crate::log!("config: added {key} = {value}");
+        }
+    }
+}
+
 /// Change one top-level setting in config.toml in place (keeping the rest of
 /// the file as written), or add it at the top.
 pub fn save_setting(key: &str, value: &str) {
@@ -168,7 +188,10 @@ impl Config {
         let path = path();
         match std::fs::read_to_string(&path) {
             Ok(text) => match toml::from_str::<Config>(&text) {
-                Ok(config) if !config.modes.is_empty() => config,
+                Ok(config) if !config.modes.is_empty() => {
+                    add_missing_settings(&path, &text);
+                    config
+                }
                 Ok(_) => Config { modes: Config::default().modes, ..toml::from_str(&text).unwrap_or_default() },
                 Err(e) => {
                     crate::log!("config {}: {e}; using defaults", path.display());
@@ -315,6 +338,21 @@ mod tests {
         save_setting_in(&path, "opacity", "0.8");
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "opacity = 0.8\n# mine\nappearance = \"dark\"\n\n[[modes]]\nid = \"x\"\nappearance = \"keep\"\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_settings_are_added_at_the_top() {
+        let path = std::env::temp_dir().join(format!("charlotte-missing-{}.toml", std::process::id()));
+        let old = "hotkey = \"cmd+shift+space\"\nopacity = 0.7\n\n[[modes]]\nid = \"x\"\n";
+        std::fs::write(&path, old).unwrap();
+        add_missing_settings(&path, old);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("actions_hotkey = \"ctrl+alt+a\"\nappearance = \"system\"\nblur = true\n"), "{text}");
+        assert!(text.contains("opacity = 0.7\n") && !text.contains("opacity = 0.92"));
+        let parsed: toml::Value = text.parse().unwrap();
+        assert_eq!(parsed["opacity"].as_float(), Some(0.7));
+        assert_eq!(parsed["modes"][0]["id"].as_str(), Some("x"));
         let _ = std::fs::remove_file(&path);
     }
 

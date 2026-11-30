@@ -448,6 +448,10 @@ impl Panel {
     /// Show a mode. From a hotkey, `text` is the selection and Esc closes;
     /// already showing a mode, it switches mode on the same text.
     fn show_mode(&mut self, id: &str, text: Option<String>, from_hotkey: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // From the selection actions list (a click or a mode's hotkey): the mode
+        // works on that selection, and Esc closes.
+        let text = text.or_else(|| self.actions.as_ref().and_then(|(subject, _)| subject.clone()));
+        let from_hotkey = from_hotkey || self.actions.is_some();
         let config = cx.global::<ConfigStore>().0.clone();
         let Some(index) = config.modes.iter().position(|m| m.id == id) else {
             log!("no mode {id}");
@@ -502,6 +506,7 @@ impl Panel {
             None => source::search(&self.sources, &self.query, MAX_RESULTS, &cx.global::<UsageStore>().0),
         };
         self.selected = 0;
+        self.rows_logged = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         log!("filter {:?}: {} items in {} us", self.query, self.items.len(), t.elapsed().as_micros());
         cx.notify();
@@ -664,7 +669,8 @@ impl Panel {
                                 "results",
                                 count,
                                 cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    if this.rows_logged != Some(range.clone()) {
+                                    // Once per filter, after GPUI's one-row measuring pass.
+                                    if this.rows_logged.is_none() && (range.len() > 1 || this.items.len() == 1) {
                                         this.rows_logged = Some(range.clone());
                                         log!("list draws rows {range:?} of {}", this.items.len());
                                     }

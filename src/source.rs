@@ -174,19 +174,21 @@ pub fn url_encode(s: &str) -> String {
     out
 }
 
-/// A URL in `text`, when the whole (trimmed) text is one.
+/// A URL in `text`, when the whole (trimmed) text is one: an explicit
+/// http(s) scheme or a `www.` host. ("README.md" and "config.toml" are file
+/// names, not links.)
 pub fn as_url(text: &str) -> Option<String> {
     let t = text.trim();
-    if t.contains(char::is_whitespace) || t.is_empty() {
+    if t.is_empty() || t.contains(char::is_whitespace) {
         return None;
     }
     if t.starts_with("http://") || t.starts_with("https://") {
-        return Some(t.to_string());
+        Some(t.to_string())
+    } else if t.starts_with("www.") && t.len() > 4 {
+        Some(format!("https://{t}"))
+    } else {
+        None
     }
-    // "example.com/path": a dot in the host part and no scheme.
-    let host = t.split('/').next()?;
-    let tld = host.rsplit('.').next()?;
-    (host.contains('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())).then(|| format!("https://{t}"))
 }
 
 #[cfg(test)]
@@ -196,9 +198,38 @@ mod tests {
     #[test]
     fn urls() {
         assert_eq!(as_url(" https://a.b/c "), Some("https://a.b/c".into()));
-        assert_eq!(as_url("example.com/x"), Some("https://example.com/x".into()));
+        assert_eq!(as_url("www.example.com/x"), Some("https://www.example.com/x".into()));
+        assert_eq!(as_url("README.md"), None);
+        assert_eq!(as_url("config.toml"), None);
+        assert_eq!(as_url("example.com"), None);
         assert_eq!(as_url("hello world"), None);
         assert_eq!(as_url("v1.2"), None);
         assert_eq!(url_encode("a b/한"), "a+b%2F%ED%95%9C");
+    }
+
+    struct Fixed(Vec<Item>);
+    impl Source for Fixed {
+        fn query(&self, _: &str) -> Vec<Item> {
+            vec![]
+        }
+        fn item(&self, key: &str) -> Option<Item> {
+            self.0.iter().find(|i| i.action.usage_key().as_deref() == Some(key)).cloned()
+        }
+    }
+
+    #[test]
+    fn empty_query_lists_most_used() {
+        let item = |title: &str, action: Action| Item { title: title.into(), subtitle: String::new(), score: 0, action, icon: None };
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(Fixed(vec![
+            item("Safari", Action::Open("/Applications/Safari.app".into())),
+            item("Translate", Action::Mode("translate".into())),
+            item("Unused", Action::Open("/Applications/Unused.app".into())),
+        ]))];
+        let mut usage = Usage::default();
+        usage.record("mode:translate");
+        usage.record("mode:translate");
+        usage.record("open:/Applications/Safari.app");
+        let titles: Vec<String> = search(&sources, " ", 10, &usage).into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["Translate", "Safari"]);
     }
 }
