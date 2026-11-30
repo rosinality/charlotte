@@ -23,6 +23,8 @@ pub enum Action {
     SetAppearance(String),
     /// Open Charlotte at login, or not.
     SetLogin(bool),
+    OpenSettings,
+    OpenHistory,
 }
 
 impl Action {
@@ -129,6 +131,8 @@ impl Commands {
             icon: Some(Icon::Symbol(icon.into())),
         };
         let mut items = self.modes.clone();
+        items.push(command("Settings", "settings", Action::OpenSettings));
+        items.push(command("History", "file-clock", Action::OpenHistory));
         items.push(command("Use Dark Appearance", "moon", Action::SetAppearance("dark".into())));
         items.push(command("Use Light Appearance", "sun", Action::SetAppearance("light".into())));
         items.push(command("Follow System Appearance", "sun-moon", Action::SetAppearance("system".into())));

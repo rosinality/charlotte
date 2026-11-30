@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-actions!(charlotte_panel, [SelectPrev, SelectNext, Dismiss]);
+actions!(charlotte_panel, [SelectPrev, SelectNext, Dismiss, ShowSettings, ShowHistory]);
 
 const CONTEXT: &str = "Panel";
 const WIDTH: f32 = 680.;
@@ -52,6 +52,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", SelectNext, inner),
         KeyBinding::new("escape", Dismiss, inner),
     ]);
+    // ⌘, and ⌘Y from search or a mode.
+    for ctx in ["Panel", "Panel > Input", "Command", "Command > Input"] {
+        cx.bind_keys([KeyBinding::new("cmd-,", ShowSettings, Some(ctx)), KeyBinding::new("cmd-y", ShowHistory, Some(ctx))]);
+    }
 }
 
 /// What a hotkey asks for.
@@ -566,6 +570,8 @@ impl Panel {
                 apply_appearance(window, cx);
                 cx.notify();
             }
+            Action::OpenSettings => self.open_window(true, window, cx),
+            Action::OpenHistory => self.open_window(false, window, cx),
             Action::SetLogin(_) => {
                 if let Err(e) = source::run(&item.action) {
                     log!("open at login: {e}");
@@ -581,6 +587,21 @@ impl Panel {
                 }
             }
         }
+    }
+
+    /// Close the panel and open Settings (or History) in its own window.
+    fn open_window(&mut self, settings: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(false, window, cx);
+        cx.spawn(async move |_, cx| {
+            let _ = cx.update(|cx| {
+                if settings {
+                    crate::settings_window::open(0, cx)
+                } else {
+                    crate::history_window::open(cx)
+                }
+            });
+        })
+        .detach();
     }
 
     fn render_row(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
@@ -703,6 +724,8 @@ impl Render for Panel {
             Screen::Command(view, _) => view.clone().into_any_element(),
         };
         div()
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_window(true, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_window(false, window, cx)))
             .size_full()
             .flex()
             .flex_col()

@@ -94,6 +94,24 @@ impl History {
         self.save();
     }
 
+    pub fn entries(&self) -> Vec<Entry> {
+        self.entries.read().map(|e| e.clone()).unwrap_or_default()
+    }
+
+    pub fn delete(&mut self, id: &str) {
+        if let Ok(mut entries) = self.entries.write() {
+            entries.retain(|e| e.id != id);
+        }
+        self.save();
+    }
+
+    pub fn clear(&mut self) {
+        if let Ok(mut entries) = self.entries.write() {
+            entries.clear();
+        }
+        self.save();
+    }
+
     fn save(&self) {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -192,9 +210,30 @@ impl Source for Saved {
     }
 }
 
-/// "2026-11-30 10:02 UTC", for "saved result from …".
+/// "2026-11-30 19:02" in local time, from a stored UTC date.
 pub fn label(iso: &str) -> String {
-    iso.get(..16).map(|s| format!("{} UTC", s.replace('T', " "))).unwrap_or_else(|| iso.to_string())
+    let parse = || -> Option<libc::time_t> {
+        let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i32>().ok();
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        tm.tm_year = n(0..4)? - 1900;
+        tm.tm_mon = n(5..7)? - 1;
+        tm.tm_mday = n(8..10)?;
+        tm.tm_hour = n(11..13)?;
+        tm.tm_min = n(14..16)?;
+        tm.tm_sec = n(17..19).unwrap_or(0);
+        Some(unsafe { libc::timegm(&mut tm) })
+    };
+    let Some(secs) = parse() else { return iso.to_string() };
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&secs, &mut local) };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        local.tm_year + 1900,
+        local.tm_mon + 1,
+        local.tm_mday,
+        local.tm_hour,
+        local.tm_min
+    )
 }
 
 #[cfg(test)]
@@ -241,6 +280,30 @@ mod tests {
         assert_eq!(hits[0].title, "좋은 아침");
         assert_eq!(hits[0].subtitle, "Translate · Good morning");
         assert!(saved.query("morn").len() == 1 && saved.query("x").is_empty());
+    }
+
+    #[test]
+    fn local_label_round_trips_utc() {
+        let label = label("2026-11-30T10:02:00Z");
+        assert_eq!(label.len(), 16, "{label}");
+        // Same minute in any whole-hour zone.
+        assert!(label.ends_with(":02"), "{label}");
+        assert_eq!(super::label("garbage"), "garbage");
+    }
+
+    #[test]
+    fn delete_and_clear() {
+        let dir = std::env::temp_dir().join(format!("charlotte-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut h = History::load_from(dir.join("history.json"), None);
+        h.add("translate", "m", "a", "A", None);
+        h.add("translate", "m", "b", "B", None);
+        let id = h.entries()[0].id.clone();
+        h.delete(&id);
+        assert_eq!(h.entries().len(), 1);
+        h.clear();
+        assert!(History::load_from(dir.join("history.json"), None).entries().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// outil's real history file, if this machine has one (read-only).

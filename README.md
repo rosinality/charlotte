@@ -37,7 +37,21 @@ Grammar results show as a word diff. Finished results are saved to
 `~/Library/Application Support/charlotte/history.json`; outil's history is imported on first run. Selecting
 text that already has a saved result in that mode shows the saved result.
 
-**Commands** in search: the modes, Use Dark / Light Appearance, Follow System Appearance (saved to config.toml), Open
+**Settings** (search "Settings", or ⌘, in the panel) and **History** (search "History", or ⌘Y) open in their own windows. ⌘W or Esc closes them.
+
+- **Settings** pages: General (hotkeys, open at login, save results), Appearance, Languages, Modes (add, remove, edit
+  title, hotkey, model, effort, task, diff, icon, instructions) and API Keys (saved to the Keychain, never shown again).
+  Changes apply as you make them, without a restart:
+  - **At once:** appearance, hotkeys (applied on ↩ or when you leave the field), modes in search, saving results.
+  - **Next request:** languages, models and instructions.
+  - **Next time the panel opens:** opacity and blur.
+
+  Edits to `config.toml` by hand are picked up within a couple of seconds. Charlotte saves the whole file, so
+  comments in it are not kept. If the file doesn't parse, nothing is saved over it until it does.
+- **History**: filter by text and by mode, and see a result in full. You can Copy Result, Copy Text, Delete (⌘⌫) or Clear All
+  (click twice). It updates as new results arrive.
+
+**Commands** in search: the modes, Settings, History, Use Dark / Light Appearance, Follow System Appearance (saved to config.toml), Open
 Charlotte at Login (a LaunchAgent; only when running as Charlotte.app), and Quit Charlotte.
 
 ## Setup
@@ -45,8 +59,9 @@ Charlotte at Login (a LaunchAgent; only when running as Charlotte.app), and Quit
 - **Accessibility:** on first launch, allow Charlotte under System Settings › Privacy & Security ›
   Accessibility. It's needed to read the selection and paste results back. `scripts/bundle.sh` signs the app with
   your Apple Development certificate (or `CHARLOTTE_SIGN_IDENTITY`), so the permission lasts across rebuilds.
-- **API keys:** `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`, or charlotte's Keychain items. On first use, charlotte copies
-  outil's keys from the Keychain, and macOS asks once.
+- **API keys:** enter them in Settings › API Keys. They are saved to the Keychain. `ANTHROPIC_API_KEY` and
+  `GEMINI_API_KEY` take precedence when set. Charlotte copies outil's keys once if it has none; removing a key in
+  Settings stops that.
 - **Config:** `~/Library/Application Support/charlotte/config.toml` is written on first run, starting from outil's
   models and languages. It holds the hotkeys, languages, history on/off, and the modes. Each mode has an id, a title, a
   hotkey, a model (`claude-…` or `gemini-…`), an effort level, a task verb, a `diff` flag and instructions with

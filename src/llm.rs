@@ -52,8 +52,29 @@ impl Provider {
     }
 }
 
-const SERVICE: &str = "com.rosinality.charlotte";
 const OUTIL_SERVICE: &str = "com.rosinality.outil";
+
+/// charlotte's Keychain service; CHARLOTTE_KEYCHAIN_SERVICE overrides it so
+/// tests never touch the real items.
+fn service() -> String {
+    std::env::var("CHARLOTTE_KEYCHAIN_SERVICE").unwrap_or_else(|_| "com.rosinality.charlotte".into())
+}
+
+/// Where a provider's key comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySource {
+    Environment,
+    Keychain,
+    Missing,
+}
+
+/// charlotte's own Keychain item: None when there is none; Some("") when it
+/// was removed on purpose (so outil's isn't copied back).
+fn own_item(provider: Provider) -> Option<String> {
+    security_framework::passwords::get_generic_password(&service(), provider.account())
+        .ok()
+        .map(|b| String::from_utf8(b).unwrap_or_default().trim().to_string())
+}
 
 /// The API key for a provider, or None when there is none anywhere.
 pub fn api_key(provider: Provider) -> Option<String> {
@@ -62,23 +83,44 @@ pub fn api_key(provider: Provider) -> Option<String> {
             return Some(key.trim().to_string());
         }
     }
-    use security_framework::passwords::{get_generic_password, set_generic_password};
-    let read = |service: &str| {
-        get_generic_password(service, provider.account())
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty())
-    };
-    if let Some(key) = read(SERVICE) {
-        return Some(key);
+    match own_item(provider) {
+        Some(key) if key.is_empty() => return None,
+        Some(key) => return Some(key),
+        None => {}
     }
-    let key = read(OUTIL_SERVICE)?;
-    match set_generic_password(SERVICE, provider.account(), key.as_bytes()) {
+    // First use: copy outil's key over (macOS asks once).
+    let key = security_framework::passwords::get_generic_password(OUTIL_SERVICE, provider.account())
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())?;
+    match set_key(provider, &key) {
         Ok(()) => crate::log!("copied the {} key from outil's Keychain item", provider.name()),
         Err(e) => crate::log!("could not save the {} key: {e}", provider.name()),
     }
     Some(key)
+}
+
+/// Where the key would come from now (for Settings; doesn't copy outil's).
+pub fn key_source(provider: Provider) -> KeySource {
+    if std::env::var(provider.env()).is_ok_and(|k| !k.trim().is_empty()) {
+        KeySource::Environment
+    } else if own_item(provider).is_some_and(|k| !k.is_empty()) {
+        KeySource::Keychain
+    } else {
+        KeySource::Missing
+    }
+}
+
+/// Save a key in charlotte's Keychain item; an empty key removes it (and
+/// keeps outil's from being copied back).
+pub fn set_key(provider: Provider, key: &str) -> Result<(), String> {
+    security_framework::passwords::set_generic_password(&service(), provider.account(), key.trim().as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+pub fn env_var(provider: Provider) -> &'static str {
+    provider.env()
 }
 
 /// A request in flight. Cancelled when dropped (the panel closed), so a
@@ -138,7 +180,7 @@ pub fn stream(mode: &Mode, prompt: Prompt, tx: UnboundedSender<Event>) -> Stream
         let provider = Provider::of(&model);
         let result = match api_key(provider) {
             None => Err(format!(
-                "No {} API key: set {} or add it to outil's Settings.",
+                "No {} API key: add one in Charlotte Settings › API Keys (or set {}).",
                 provider.name(),
                 provider.env()
             )),

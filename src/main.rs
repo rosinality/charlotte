@@ -16,6 +16,7 @@ mod command;
 mod config;
 mod diff;
 mod history;
+mod history_window;
 mod hotkeys;
 mod icons;
 mod live;
@@ -25,6 +26,7 @@ mod log;
 mod matcher;
 mod panel;
 mod selection;
+mod settings_window;
 mod source;
 mod usage;
 
@@ -63,6 +65,8 @@ fn main() {
         set_accessory();
         panel::bind_keys(cx);
         command::bind_keys(cx);
+        settings_window::bind_keys(cx);
+        history_window::bind_keys(cx);
         live::install((*config).clone(), config_ok, cx);
         live::apply_theme(cx);
         cx.set_global(command::HistoryStore(history::History::load()));
@@ -118,6 +122,10 @@ fn main() {
         for arg in std::env::args() {
             if arg == "--show" {
                 let _ = tx.unbounded_send(press(Intent::Search));
+            } else if arg == "--show=settings" {
+                settings_window::open(std::env::var("CHARLOTTE_SETTINGS_PAGE").ok().and_then(|p| p.parse().ok()).unwrap_or(0), cx);
+            } else if arg == "--show=history" {
+                history_window::open(cx);
             } else if arg == "--show=actions" {
                 let _ = tx.unbounded_send(press(Intent::Actions));
             } else if let Some(id) = arg.strip_prefix("--show=") {
@@ -191,6 +199,42 @@ fn set_accessory() {
         use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
         if let Some(mtm) = MainThreadMarker::new() {
             NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+    }
+}
+
+/// After a Settings or History window closes: with no window left, hand focus
+/// back to the app below (hiding charlotte lets macOS activate it).
+pub fn hand_back_focus(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+        let _ = cx.update(|cx| {
+            if cx.windows().is_empty() {
+                cx.hide();
+            }
+        });
+    })
+    .detach();
+}
+
+/// Screenshot runs (CHARLOTTE_FRONT): show a window above the others
+/// without taking focus. GPUI draws nothing into a fully covered window, so a
+/// window behind the terminal can't be captured.
+pub fn front_for_screenshot(window: &Window) {
+    if std::env::var_os("CHARLOTTE_FRONT").is_none() {
+        return;
+    }
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    // SAFETY: GPUI's live content view, on the main thread.
+    unsafe {
+        let view = handle.ns_view.as_ptr() as *mut AnyObject;
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if !ns_window.is_null() {
+            let _: () = msg_send![ns_window, orderFrontRegardless];
         }
     }
 }
