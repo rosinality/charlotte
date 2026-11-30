@@ -163,9 +163,11 @@ fn item(path: &Path, content_type: &str, score: u32) -> Item {
     }
 }
 
-/// One icon per kind of file: its extension, or "folder".
+/// One icon per kind of file: its extension, or "folder". From Spotlight's
+/// type and the name only: touching files in Documents, Desktop or Downloads
+/// would make macOS ask the user for folder access.
 fn icon_key(path: &Path, content_type: &str) -> String {
-    if content_type == "public.folder" || path.is_dir() {
+    if content_type == "public.folder" || (content_type.is_empty() && path.extension().is_none()) {
         return "folder".into();
     }
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "file".into())
@@ -230,7 +232,9 @@ pub fn cancel() {
 /// A recently opened file for the empty-query list (from its usage key).
 pub fn recent_item(key: &str) -> Option<Item> {
     let path = Path::new(key.strip_prefix("open:")?);
-    if path.extension().is_some_and(|e| e == "app") || !path.exists() {
+    // Not checked for existence: that would touch protected folders (see
+    // icon_key). A file since deleted just fails to open.
+    if path.extension().is_some_and(|e| e == "app") {
         return None;
     }
     let item = item(path, "", 0);
