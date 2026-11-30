@@ -1,7 +1,7 @@
 //! Charlotte's side: connect, check the provider, and send requests.
 
 use crate::protocol::{Reply, Request, RequestBody, Row, Status, Then, VERSION};
-use crate::server::read_line;
+use crate::server::{read_line, PollRead};
 use crate::Trust;
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
@@ -51,6 +51,8 @@ pub struct Client {
     next: AtomicU64,
     pending: Pending,
     alive: Arc<AtomicBool>,
+    /// Set on drop: ends the reader thread.
+    closed: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
 }
 
@@ -68,13 +70,16 @@ impl Client {
         let read = stream.try_clone().map_err(Error::Io)?;
         let pending: Pending = Default::default();
         let alive = Arc::new(AtomicBool::new(true));
+        let closed = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(Status::Busy));
         {
             let (pending, alive, status) = (pending.clone(), alive.clone(), status.clone());
+            let closed = closed.clone();
             std::thread::Builder::new()
                 .name("charlotte-provider-client".into())
                 .spawn(move || {
-                    let mut reader = BufReader::new(read);
+                    let mut reader =
+                        BufReader::new(PollRead { stream: read, stopped: Box::new(move || closed.load(Ordering::SeqCst)) });
                     let mut buf = Vec::new();
                     while read_line(&mut reader, &mut buf).is_some() {
                         let Ok(reply) = serde_json::from_slice::<Reply>(&buf) else { continue };
@@ -98,7 +103,7 @@ impl Client {
                 })
                 .map_err(Error::Io)?;
         }
-        let client = Client { writer: Mutex::new(stream), next: AtomicU64::new(1), pending, alive, status };
+        let client = Client { writer: Mutex::new(stream), next: AtomicU64::new(1), pending, alive, closed, status };
         match client.request(RequestBody::Hello { version: VERSION }, timeout)? {
             Reply::Hello { version, status, .. } => {
                 if version != VERSION {
@@ -161,6 +166,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
         let _ = self.writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
 }

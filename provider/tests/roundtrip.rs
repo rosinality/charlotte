@@ -1,10 +1,24 @@
 //! Server and client over a real socket (debug trust: same user).
+#![cfg(debug_assertions)]
 
 use charlotte_provider::*;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 struct Vault(Mutex<Status>);
+
+/// One scratch $HOME for every test (manifests go under it; tests run in
+/// parallel, so it is set once).
+fn scratch() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("cp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("HOME", &dir);
+        dir
+    })
+    .clone()
+}
 
 impl Handler for Vault {
     fn status(&self) -> Status {
@@ -36,11 +50,7 @@ impl Handler for Vault {
 
 #[test]
 fn search_run_and_status_push() {
-    let dir = std::env::temp_dir().join(format!("cp-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // Manifests go under $HOME; keep them out of the real one.
-    std::env::set_var("HOME", &dir);
-    let socket = dir.join("s.sock");
+    let socket = scratch().join("s.sock");
     let manifest = Manifest::new("test", "Test", "com.example.test", socket.clone(), "t");
     let vault = Arc::new(Vault(Mutex::new(Status::Ready)));
     let server = Server::start(&manifest, Trust::same_user_for_development(), vault.clone()).unwrap();
@@ -69,5 +79,32 @@ fn search_run_and_status_push() {
     assert!(!socket.exists());
     std::thread::sleep(Duration::from_millis(100));
     assert!(matches!(client.search("git", Duration::from_secs(1)), Err(Error::Closed) | Err(Error::Io(_))));
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn connections_end_while_pushes_are_written() {
+    let socket = scratch().join("stress.sock");
+    let manifest = Manifest::new("stress", "Stress", "com.example.stress", socket.clone(), "s");
+    let vault = Arc::new(Vault(Mutex::new(Status::Ready)));
+    let server = Arc::new(Server::start(&manifest, Trust::same_user_for_development(), vault).unwrap());
+    let pusher = {
+        let server = server.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2000 {
+                server.notify(Status::Ready);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        })
+    };
+    for _ in 0..150 {
+        let client = Client::connect(&socket, &Trust::same_user_for_development(), Duration::from_secs(1), |_| {}).unwrap();
+        client.search("g", Duration::from_secs(1)).unwrap();
+    }
+    pusher.join().unwrap();
+    // Every connection's thread saw its client go.
+    let t = std::time::Instant::now();
+    while server.connections() > 0 && t.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(server.connections(), 0);
 }

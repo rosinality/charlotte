@@ -74,6 +74,13 @@ impl Server {
         Ok(Server { inner })
     }
 
+    /// How many connections are being served (for tests and debugging).
+    pub fn connections(&self) -> usize {
+        let mut connections = self.inner.connections.lock().unwrap();
+        connections.retain(|w| w.strong_count() > 0);
+        connections.len()
+    }
+
     /// Tell every connected Charlotte the status changed.
     pub fn notify(&self, status: Status) {
         let line = line(&Reply::Status { status });
@@ -104,6 +111,52 @@ fn line(reply: &Reply) -> Vec<u8> {
     v
 }
 
+/// Reads a socket by waiting in poll() with a timeout before each read.
+/// On macOS a thread blocked in recv on a Unix socket can miss the peer's
+/// shutdown while the socket is also being written (zettels:
+/// findings/macos-unix-socket-lost-wakeup.md); poll sees it. `stopped`
+/// ends the read from this side (checked every 250 ms).
+pub(crate) struct PollRead {
+    pub stream: UnixStream,
+    pub stopped: Box<dyn Fn() -> bool + Send>,
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+extern "C" {
+    fn poll(fds: *mut PollFd, n: u32, timeout_ms: i32) -> i32;
+}
+
+impl Read for PollRead {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::fd::AsRawFd;
+        const POLLIN: i16 = 0x1;
+        loop {
+            if (self.stopped)() {
+                return Ok(0);
+            }
+            let mut fd = PollFd { fd: self.stream.as_raw_fd(), events: POLLIN, revents: 0 };
+            let n = unsafe { poll(&mut fd, 1, 250) };
+            if n < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            // Readable, hung up or failed: the read says which.
+            if n > 0 {
+                return self.stream.read(buf);
+            }
+        }
+    }
+}
+
 /// Read one line of at most [`MAX_LINE`] bytes (None at the end or on an
 /// overlong line).
 pub(crate) fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Option<()> {
@@ -115,7 +168,7 @@ pub(crate) fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Option<
     Some(())
 }
 
-fn serve(stream: UnixStream, trust: &Trust, handler: &dyn Handler, inner: &Inner) {
+fn serve(stream: UnixStream, trust: &Trust, handler: &dyn Handler, inner: &Arc<Inner>) {
     if inner.stop.load(Ordering::SeqCst) {
         return;
     }
@@ -126,7 +179,9 @@ fn serve(stream: UnixStream, trust: &Trust, handler: &dyn Handler, inner: &Inner
     }
     let Ok(read) = stream.try_clone() else { return };
     let writer = Arc::new(Mutex::new(stream));
-    let mut reader = BufReader::new(read);
+    let server = inner.clone();
+    let mut reader =
+        BufReader::new(PollRead { stream: read, stopped: Box::new(move || server.stop.load(Ordering::SeqCst)) });
     let mut buf = Vec::new();
     let send = |reply: Reply| writer.lock().unwrap().write_all(&line(&reply)).is_ok();
 
