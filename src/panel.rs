@@ -172,6 +172,10 @@ fn open(opened: Opened, cx: &mut App) {
     let sources = cx.global::<Sources>().0.clone();
     let previous = opened.frontmost.as_ref().map(|(_, pid)| *pid);
     let quiet = std::env::var_os("CHARLOTTE_QUIET").is_some();
+    let config = cx.global::<ConfigStore>().0.clone();
+    // Never opaque: the corners outside the rounded panel are see-through.
+    let background =
+        if config.blur && config.panel_opacity() < 1.0 { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Transparent };
     let created: Rc<RefCell<Option<WeakEntity<Panel>>>> = Rc::default();
     let slot = created.clone();
     let result = cx.open_window(
@@ -184,9 +188,12 @@ fn open(opened: Opened, cx: &mut App) {
             // CHARLOTTE_QUIET: smoke tests open it without taking the keyboard.
             focus: !quiet,
             show: true,
+            window_background: background,
             ..Default::default()
         },
         move |window, cx| {
+            round_corners(window);
+            apply_appearance(window, cx);
             let panel = cx.new(|cx| Panel::new(sources, opened, window, cx));
             *slot.borrow_mut() = Some(panel.downgrade());
             cx.new(|cx| Root::new(panel, window, cx))
@@ -204,6 +211,52 @@ fn open(opened: Opened, cx: &mut App) {
         }
         (Err(e), _) => log!("open window failed: {e:#}"),
         (Ok(_), None) => log!("open window: no panel"),
+    }
+}
+
+const CORNER_RADIUS: f32 = 12.;
+
+/// Clip the native window to rounded corners, blur included.
+fn round_corners(window: &Window) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+        // SAFETY: GPUI's live content NSView, borrowed on the main thread while
+        // the window exists; plain AppKit/CoreAnimation setters.
+        unsafe {
+            let view = handle.ns_view.as_ptr() as *mut AnyObject;
+            let ns_window: *mut AnyObject = msg_send![view, window];
+            if ns_window.is_null() {
+                return;
+            }
+            let content: *mut AnyObject = msg_send![ns_window, contentView];
+            for v in [content, view] {
+                if v.is_null() {
+                    continue;
+                }
+                let _: () = msg_send![v, setWantsLayer: true];
+                let layer: *mut AnyObject = msg_send![v, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setCornerRadius: CORNER_RADIUS as f64];
+                    let _: () = msg_send![layer, setMasksToBounds: true];
+                }
+            }
+            let _: () = msg_send![ns_window, setHasShadow: true];
+        }
+    }
+}
+
+/// Light or dark, as configured ("system" follows macOS).
+fn apply_appearance(window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::{Theme, ThemeMode};
+    match cx.global::<ConfigStore>().0.appearance.as_str() {
+        "light" => Theme::change(ThemeMode::Light, Some(window), cx),
+        "dark" => Theme::change(ThemeMode::Dark, Some(window), cx),
+        _ => Theme::sync_system_appearance(Some(window), cx),
     }
 }
 
@@ -260,6 +313,8 @@ impl Panel {
                     this.refilter(cx);
                 }
             }),
+            // macOS switched light/dark while the panel is open.
+            cx.observe_window_appearance(window, |_, window, cx| apply_appearance(window, cx)),
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
                 log!("panel window active: {active}");
@@ -491,8 +546,9 @@ impl Render for Panel {
             self.first_frame = true;
             log!("first render {} ms after hotkey", self.opened.at.elapsed().as_millis());
         }
+        let opacity = cx.global::<ConfigStore>().0.panel_opacity();
         let theme = cx.theme();
-        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let (bg, border, muted) = (theme.background.opacity(opacity), theme.border, theme.muted_foreground);
         // A mode opened by its hotkey without Accessibility can't see the selection.
         let needs_access = matches!(self.opened.intent, Intent::Mode(_)) && !self.opened.trusted;
         let content = match &self.screen {
@@ -504,8 +560,10 @@ impl Render for Panel {
             .flex()
             .flex_col()
             .bg(bg)
+            .rounded(px(CORNER_RADIUS))
             .border_1()
             .border_color(border)
+            .overflow_hidden()
             .when(needs_access, |d| {
                 d.child(
                     div()

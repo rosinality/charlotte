@@ -18,6 +18,12 @@ pub struct Config {
     pub primary_language: String,
     pub secondary_language: String,
     pub save_history: bool,
+    /// "system" (follow macOS), "light" or "dark".
+    pub appearance: String,
+    /// The panel's background opacity, 0.5 (see-through) to 1.0 (solid).
+    pub opacity: f32,
+    /// Blur what is behind the panel (shows when `opacity` is below 1).
+    pub blur: bool,
     pub modes: Vec<Mode>,
 }
 
@@ -64,6 +70,9 @@ impl Default for Config {
             primary_language: "Korean".into(),
             secondary_language: "English".into(),
             save_history: true,
+            appearance: "system".into(),
+            opacity: 0.92,
+            blur: true,
             modes: vec![
                 Mode {
                     id: "translate".into(),
@@ -99,6 +108,11 @@ fn path() -> PathBuf {
 }
 
 impl Config {
+    /// `opacity`, kept in a range where text stays readable.
+    pub fn panel_opacity(&self) -> f32 {
+        self.opacity.clamp(0.5, 1.0)
+    }
+
     /// Read the config, or write the defaults (taking outil's models and
     /// languages, if it has them) and use those.
     pub fn load() -> Self {

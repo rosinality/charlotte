@@ -23,11 +23,13 @@ ureq = { version = "3", features = ["json"] }
 # Word diff for grammar corrections.
 similar = "2"
 uuid = { version = "1", features = ["v4"] }
+# The panel's NSWindow (rounded corners).
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray", "NSDictionary", "NSValue", "NSData"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder", "NSPasteboard", "NSPasteboardItem"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow"] }
 # API keys in the Keychain (charlotte's own items; outil's are copied over once).
 security-framework = "3"
 
