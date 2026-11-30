@@ -68,6 +68,8 @@ pub enum Intent {
     Mode(String),
     /// The list of what can be done with the selected text.
     Actions,
+    /// Clipboard history.
+    Clipboard,
 }
 
 impl Intent {
@@ -163,11 +165,15 @@ fn close(restore: bool, cx: &mut App) {
 /// app to go back to, the text is left on the clipboard.
 fn close_and_paste(text: String, cx: &mut App) {
     let previous = current(cx).and_then(|o| o.previous).filter(|&pid| pid != std::process::id() as i32);
+    // Borrowing the clipboard to paste isn't clipboard history.
+    let quiet = crate::clipboard::Quiet::start();
     let snapshot = crate::selection::Snapshot::take();
     crate::selection::set_clipboard_text(&text);
     close(false, cx);
     let Some(pid) = previous.filter(|_| crate::selection::is_trusted()) else {
         log!("replace: no app or no Accessibility; result left on the clipboard");
+        crate::clipboard_seen(crate::clipboard::change_count());
+        drop(quiet);
         return;
     };
     cx.spawn(async move |cx| {
@@ -179,6 +185,8 @@ fn close_and_paste(text: String, cx: &mut App) {
         log!("replace: pasted into pid {pid}");
         timer(500).await;
         snapshot.restore();
+        crate::clipboard_seen(crate::clipboard::change_count());
+        drop(quiet);
     })
     .detach();
 }
@@ -255,6 +263,9 @@ fn row_icon(icon: Option<&Icon>, muted: Hsla) -> AnyElement {
             Some(image) => slot.child(img(image).size(px(ICON_SIZE))).into_any_element(),
             None => slot.into_any_element(),
         },
+        Some(Icon::Thumbnail(id)) => slot
+            .child(img(crate::clipboard::thumbnail_path(id)).size(px(ICON_SIZE)).object_fit(ObjectFit::Contain))
+            .into_any_element(),
         Some(Icon::FileType(key)) => match crate::icons::get_type(key) {
             Some(image) => slot.child(img(image).size(px(ICON_SIZE))).into_any_element(),
             None => slot.into_any_element(),
@@ -370,6 +381,8 @@ pub struct Panel {
     sources: Arc<Vec<Arc<dyn Source>>>,
     /// Selection actions: the selected text and what can be done with it.
     actions: Option<(Option<String>, Vec<Item>)>,
+    /// Showing clipboard history instead of search.
+    clipboard: bool,
     items: Vec<Item>,
     selected: usize,
     query: String,
@@ -398,6 +411,7 @@ impl Panel {
     fn new(sources: Arc<Vec<Arc<dyn Source>>>, opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = match opened.intent {
             Intent::Actions => "Do what with the selection?",
+            Intent::Clipboard => "Search clipboard history",
             _ => "Search apps, commands and saved results",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -448,6 +462,7 @@ impl Panel {
                 let config = cx.global::<ConfigStore>().0.clone();
                 (opened.selection.clone(), selection_actions(&config, opened.selection.as_deref()))
             }),
+            clipboard: opened.intent == Intent::Clipboard,
             items: vec![],
             selected: 0,
             query: String::new(),
@@ -467,7 +482,7 @@ impl Panel {
         };
         match &opened.intent {
             Intent::Mode(id) => this.show_mode(id, opened.selection.clone(), true, window, cx),
-            Intent::Search | Intent::Actions => {
+            Intent::Search | Intent::Actions | Intent::Clipboard => {
                 this.refilter(cx);
 
                 this.input.update(cx, |input, cx| {
@@ -485,6 +500,7 @@ impl Panel {
     fn intent(&self, cx: &App) -> Intent {
         match &self.screen {
             Screen::Search if self.actions.is_some() => Intent::Actions,
+            Screen::Search if self.clipboard => Intent::Clipboard,
             Screen::Search => Intent::Search,
             Screen::Command(view, _) => Intent::Mode(view.read(cx).mode_id().to_string()),
         }
@@ -548,6 +564,14 @@ impl Panel {
                     actions.iter().filter(|item| q.score(&item.title).is_some()).cloned().collect()
                 }
             }
+            None if self.clipboard => match cx.try_global::<crate::ClipboardStore>() {
+                Some(store) => {
+                    let mut items = crate::clipboard::items(&store.0.entries(), &self.query);
+                    items.truncate(200);
+                    items
+                }
+                None => vec![],
+            },
             None => source::search(&self.sources, &self.query, MAX_RESULTS, &cx.global::<UsageStore>().0),
         };
         self.selected = 0;
@@ -558,7 +582,7 @@ impl Panel {
         self.rows_logged = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         log!("filter: {} chars, {} items in {} us", self.query.chars().count(), self.items.len(), t.elapsed().as_micros());
-        if self.actions.is_none() {
+        if self.actions.is_none() && !self.clipboard {
             self.start_late(cx);
         }
         // Screenshots: open the ⌘K menu on the first row of the test query.
@@ -696,11 +720,59 @@ impl Panel {
         self.run_action(entry.action.clone(), window, cx);
     }
 
-    /// ⌘↩: Show in Finder, for files and apps.
+    /// ⌘↩: Show in Finder, for files and apps; copy, for clipboard entries.
     fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Action::Open(path)) = self.items.get(self.selected).map(|i| i.action.clone()) {
-            self.run_action(Action::Reveal(path), window, cx);
+        match self.items.get(self.selected).map(|i| i.action.clone()) {
+            Some(Action::Open(path)) => self.run_action(Action::Reveal(path), window, cx),
+            Some(Action::Clip(id)) => {
+                self.put_clip(&id, cx);
+                self.dismiss(true, window, cx);
+            }
+            _ => {}
         }
+    }
+
+    /// Put a clipboard entry back on the clipboard; true when it was found.
+    fn put_clip(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        use crate::clipboard::Kind;
+        let Some(store) = cx.try_global::<crate::ClipboardStore>().map(|s| s.0.clone()) else { return false };
+        let Some(entry) = store.entries().into_iter().find(|e| e.id == id) else { return false };
+        let _quiet = crate::clipboard::Quiet::start();
+        let ok = match entry.kind {
+            Kind::Text => store.text(id).map(|t| crate::selection::set_clipboard_text(&t)).is_some(),
+            Kind::Files => store.text(id).map(|t| crate::clipboard::write_pasteboard_files(&t.lines().map(str::to_string).collect::<Vec<_>>())).is_some(),
+            Kind::Image => store.image(id).map(|png| crate::clipboard::write_pasteboard_png(&png)).is_some(),
+        };
+        if ok {
+            store.touch(id);
+        }
+        // The watcher sees the new change count only after this guard is gone:
+        // remember it as seen.
+        crate::clipboard_seen(crate::clipboard::change_count());
+        ok
+    }
+
+    /// ↩ on a clipboard entry: put it on the clipboard and paste it into the
+    /// app you were in.
+    fn paste_clip(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.put_clip(id, cx) {
+            return;
+        }
+        let previous = current(cx).and_then(|o| o.previous).filter(|&pid| pid != std::process::id() as i32);
+        self.dismiss(false, window, cx);
+        let Some(pid) = previous.filter(|_| crate::selection::is_trusted()) else {
+            log!("clipboard: copied (no app to paste into, or no Accessibility)");
+            return;
+        };
+        cx.spawn(async move |_, cx| {
+            let timer = |ms| cx.background_executor().timer(Duration::from_millis(ms));
+            timer(30).await;
+            crate::activate_pid(pid);
+            timer(150).await;
+            crate::selection::send_paste();
+            log!("clipboard: pasted into pid {pid}");
+        })
+        .detach();
     }
 
     /// Run an action from the ⌘K menu (no usage counted, no confirmation).
@@ -715,6 +787,32 @@ impl Panel {
                 self.dismiss(true, window, cx);
                 if let Err(e) = source::run(&action) {
                     log!("run failed: {e}");
+                }
+            }
+            Action::ClipCopy(id) => {
+                self.put_clip(id, cx);
+                self.dismiss(true, window, cx);
+            }
+            Action::ClipDelete(id) => {
+                if let Some(store) = cx.try_global::<crate::ClipboardStore>().map(|s| s.0.clone()) {
+                    store.delete(id);
+                }
+                self.refilter(cx);
+            }
+            Action::ClipClear => {
+                // Asked twice: the first time only arms it.
+                if self.armed.as_ref() == Some(&Action::ClipClear) {
+                    if let Some(store) = cx.try_global::<crate::ClipboardStore>().map(|s| s.0.clone()) {
+                        store.clear();
+                    }
+                    self.armed = None;
+                    self.refilter(cx);
+                } else {
+                    self.armed = Some(Action::ClipClear);
+                    if let Some(row) = self.items.get_mut(self.selected) {
+                        row.subtitle = "⌘K › Clear All History… again to delete every entry".into();
+                    }
+                    cx.notify();
                 }
             }
             Action::Open(_) | Action::OpenUrl(_) | Action::Reveal(_) | Action::QuickLook(_) => {
@@ -788,6 +886,14 @@ impl Panel {
                 crate::live::update(cx, |c| c.appearance = value);
                 apply_appearance(window, cx);
                 cx.notify();
+            }
+            Action::Clip(id) => self.paste_clip(id, window, cx),
+            Action::OpenClipboard => {
+                self.clipboard = true;
+                self.actions = None;
+                self.input.update(cx, |input, cx| input.set_value("", window, cx));
+                self.query.clear();
+                self.refilter(cx);
             }
             Action::OpenSettings => self.open_window(true, window, cx),
             Action::OpenHistory => self.open_window(false, window, cx),
@@ -951,6 +1057,8 @@ impl Panel {
             None => "",
         };
         let reveal = matches!(item.map(|i| &i.action), Some(Action::Open(_)));
+        let clip = matches!(item.map(|i| &i.action), Some(Action::Clip(_)));
+        let primary = if clip { "Paste" } else { primary };
         let hint = |keys: &str, what: &str| {
             div().flex().gap_1().child(div().text_color(theme.foreground).child(keys.to_string())).child(what.to_string())
         };
@@ -965,6 +1073,7 @@ impl Panel {
             .text_color(theme.muted_foreground)
             .when(item.is_some(), |d| d.child(hint("↩", primary)))
             .when(reveal, |d| d.child(hint("⌘↩", "Show in Finder")))
+            .when(clip, |d| d.child(hint("⌘↩", "Copy")))
             .when(item.is_some(), |d| d.child(hint("⌘K", "Actions")))
             .into_any_element()
     }
@@ -1058,6 +1167,15 @@ fn menu_entries(item: &Item) -> Vec<MenuEntry> {
             entries.push(entry("Hide", Action::AppOp(*pid, AppOp::Hide)));
         }
         Action::Saved { input, .. } => entries.push(entry("Copy Text", Action::Copy(input.clone()))),
+        Action::Clip(id) => {
+            entries[0].title = "Paste".into();
+            entries.push(entry("Copy", Action::ClipCopy(id.clone())));
+            if let Some(url) = source::as_url(&item.title) {
+                entries.push(entry("Open Link", Action::OpenUrl(url)));
+            }
+            entries.push(entry("Delete", Action::ClipDelete(id.clone())));
+            entries.push(entry("Clear All History…", Action::ClipClear));
+        }
         _ => {}
     }
     entries

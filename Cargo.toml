@@ -23,6 +23,9 @@ ureq = { version = "3", features = ["json"] }
 # Word diff for grammar corrections.
 similar = "2"
 uuid = { version = "1", features = ["v4"] }
+# Clipboard images: TIFF to PNG and thumbnails, in Rust (AppKit's PNG encoder
+# leaked ~60 MB per large image).
+image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 # The panel's NSWindow (rounded corners).
 raw-window-handle = "0.6"
 

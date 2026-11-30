@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const POINTS: f64 = 64.;
-const PIXELS: isize = 128;
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, Arc<Image>>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Image>>>> = OnceLock::new();
@@ -116,6 +115,13 @@ fn render_png(path: &Path) -> Option<Vec<u8>> {
 /// An NSImage drawn at 64 pt @2x into a PNG.
 #[cfg(target_os = "macos")]
 fn draw_png(image: &objc2_app_kit::NSImage) -> Option<Vec<u8>> {
+    draw_png_sized(image, POINTS)
+}
+
+/// An NSImage drawn into a `points` square (@2x) PNG, aspect kept.
+#[cfg(target_os = "macos")]
+pub fn draw_png_sized(image: &objc2_app_kit::NSImage, points: f64) -> Option<Vec<u8>> {
+    let pixels = (points * 2.) as isize;
     use objc2::AllocAnyThread as _;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext,
@@ -126,8 +132,8 @@ fn draw_png(image: &objc2_app_kit::NSImage) -> Option<Vec<u8>> {
         let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
-            PIXELS,
-            PIXELS,
+            pixels,
+            pixels,
             8,
             4,
             true,
@@ -136,12 +142,16 @@ fn draw_png(image: &objc2_app_kit::NSImage) -> Option<Vec<u8>> {
             0,
             0,
         )?;
-        rep.setSize(NSSize::new(POINTS, POINTS));
+        rep.setSize(NSSize::new(points, points));
+        // Fit, keeping the aspect ratio, centred.
+        let size = image.size();
+        let scale = if size.width > 0. && size.height > 0. { (points / size.width).min(points / size.height) } else { 1. };
+        let (w, h) = (size.width * scale, size.height * scale);
         let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&context));
         image.drawInRect_fromRect_operation_fraction(
-            NSRect::new(NSPoint::new(0., 0.), NSSize::new(POINTS, POINTS)),
+            NSRect::new(NSPoint::new((points - w) / 2., (points - h) / 2.), NSSize::new(w, h)),
             NSRect::ZERO,
             NSCompositingOperation::Copy,
             1.0,

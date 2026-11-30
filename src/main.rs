@@ -14,6 +14,7 @@ extern crate gpui_kit as gpui;
 mod answers;
 mod apps;
 mod calc;
+mod clipboard;
 mod command;
 mod config;
 mod currency;
@@ -43,6 +44,58 @@ use panel::{Intent, Opened};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Clipboard history (src/clipboard.rs).
+pub struct ClipboardStore(pub Arc<clipboard::Store>);
+impl Global for ClipboardStore {}
+
+/// The pasteboard change count the watcher has already handled.
+static CLIPBOARD_SEEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
+
+/// Mark the pasteboard's current state as handled (after charlotte wrote it).
+pub fn clipboard_seen(count: isize) {
+    CLIPBOARD_SEEN.store(count, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Twice a second: if the pasteboard changed, keep what was copied.
+fn watch_clipboard(cx: &mut App) {
+    clipboard_seen(clipboard::change_count());
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+        let _ = cx.update(check_clipboard);
+    })
+    .detach();
+}
+
+fn check_clipboard(cx: &mut App) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let count = clipboard::change_count();
+    if CLIPBOARD_SEEN.swap(count, SeqCst) == count || clipboard::is_quiet() {
+        return;
+    }
+    let config = live::current(cx);
+    if !config.clipboard_history {
+        return;
+    }
+    let Some(store) = cx.try_global::<ClipboardStore>().map(|s| s.0.clone()) else { return };
+    store.set_limits(config.clipboard_max, config.clipboard_days);
+    let app = frontmost_app().map(|(name, _)| name);
+    match clipboard::read_pasteboard(&config.clipboard_ignore_apps) {
+        clipboard::Copied::Text(text) => store.add_text(&text, app),
+        clipboard::Copied::Files(paths) => store.add_files(&paths, app),
+        clipboard::Copied::Image => {
+            // A helper process reads and stores it, so a large image never
+            // enters (and never stays in) this process's memory.
+            cx.background_spawn(async move {
+                if let Some(saved) = clipboard::save_image(count, store.dir()) {
+                    store.add_stored_image(saved, app);
+                }
+            })
+            .detach();
+        }
+        clipboard::Copied::Skip(reason) => log!("clipboard: not kept ({reason})"),
+    }
+}
+
 /// The app index, shared by the search sources (rebuilt when modes change).
 struct AppsStore(Arc<apps::Apps>);
 impl Global for AppsStore {}
@@ -65,6 +118,11 @@ pub fn rebuild_sources(cx: &mut App) {
 }
 
 fn main() {
+    // The clipboard image helper (src/clipboard.rs): no app, no window.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--clip-image") {
+        std::process::exit(clipboard::save_image_child(&args[2..]));
+    }
     log::init();
     log!("charlotte starting (pid {})", std::process::id());
     // Korean wraps at spaces, not between syllables (vendor/gpui-pre). Must
@@ -86,6 +144,8 @@ fn main() {
         live::install((*config).clone(), config_ok, cx);
         live::apply_theme(cx);
         cx.set_global(command::HistoryStore(history::History::load()));
+        cx.set_global(ClipboardStore(Arc::new(clipboard::Store::open(config.clipboard_max, config.clipboard_days))));
+        watch_clipboard(cx);
         cx.set_global(panel::UsageStore(usage::Usage::load()));
 
         let t = Instant::now();
@@ -142,6 +202,8 @@ fn main() {
                 settings_window::open(std::env::var("CHARLOTTE_SETTINGS_PAGE").ok().and_then(|p| p.parse().ok()).unwrap_or(0), cx);
             } else if arg == "--show=history" {
                 history_window::open(cx);
+            } else if arg == "--show=clipboard" {
+                let _ = tx.unbounded_send(press(Intent::Clipboard));
             } else if arg == "--show=actions" {
                 let _ = tx.unbounded_send(press(Intent::Actions));
             } else if let Some(id) = arg.strip_prefix("--show=") {
@@ -185,6 +247,8 @@ async fn capture_selection(cx: &mut AsyncApp) -> Option<String> {
         }
         selection::AxSelection::Unsupported => {}
     }
+    // charlotte's own ⌘C and the restore after it aren't clipboard history.
+    let _quiet = clipboard::Quiet::start();
     let snapshot = selection::Snapshot::take();
     let before = selection::change_count();
     selection::send_copy();
@@ -200,6 +264,7 @@ async fn capture_selection(cx: &mut AsyncApp) -> Option<String> {
     }
     let text = selection::clipboard_text();
     snapshot.restore();
+    clipboard_seen(clipboard::change_count());
     log!(
         "selection: {} chars via ⌘C in {} ms",
         text.as_ref().map_or(0, |t| t.chars().count()),

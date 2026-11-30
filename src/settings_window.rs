@@ -92,6 +92,9 @@ pub struct SettingsView {
     focus: FocusHandle,
     search_key: HotkeyField,
     actions_key: HotkeyField,
+    clipboard_key: HotkeyField,
+    /// Clear History was pressed once; the second press clears.
+    confirm_clear_clipboard: bool,
     modes: HashMap<String, ModeInputs>,
     keys: HashMap<&'static str, Entity<InputState>>,
     /// The last thing a key button did ("Saved", "Removed", an error).
@@ -126,6 +129,12 @@ impl SettingsView {
             window,
             cx,
         );
+        let clipboard_key = hotkey_field(
+            |c| c.clipboard_hotkey.clone().unwrap_or_default(),
+            |c, v| c.clipboard_hotkey = (!v.is_empty()).then_some(v),
+            window,
+            cx,
+        );
         let mut keys = HashMap::new();
         for name in ["claude", "gemini"] {
             keys.insert(
@@ -143,6 +152,8 @@ impl SettingsView {
             focus,
             search_key,
             actions_key,
+            clipboard_key,
+            confirm_clear_clipboard: false,
             modes: HashMap::new(),
             keys,
             key_status: HashMap::new(),
@@ -211,6 +222,7 @@ impl SettingsView {
         let mut fields: Vec<(Entity<InputState>, String)> = vec![
             (self.search_key.input.clone(), config.hotkey.clone()),
             (self.actions_key.input.clone(), config.actions_hotkey.clone().unwrap_or_default()),
+            (self.clipboard_key.input.clone(), config.clipboard_hotkey.clone().unwrap_or_default()),
         ];
         for mode in &config.modes {
             if let Some(inputs) = self.modes.get(&mode.id) {
@@ -242,6 +254,7 @@ impl SettingsView {
                     cx,
                 ),
             ]),
+            self.clipboard_group(cx),
             SettingGroup::new().title("Startup and history").items([
                 SettingItem::new(
                     "Open at login",
@@ -266,6 +279,62 @@ impl SettingsView {
                 )
                 .description("Keep finished translations and corrections, browsable in History (⌘Y)."),
             ]),
+        ])
+    }
+
+    fn clipboard_group(&self, cx: &mut Context<Self>) -> SettingGroup {
+        let count = cx.try_global::<crate::ClipboardStore>().map(|s| s.0.entries().len()).unwrap_or(0);
+        let view = cx.entity().downgrade();
+        let confirm = self.confirm_clear_clipboard;
+        SettingGroup::new().title("Clipboard").items([
+            SettingItem::new(
+                "Keep clipboard history",
+                SettingField::switch(
+                    |cx| live::current(cx).clipboard_history,
+                    |on, cx| live::update(cx, |c| c.clipboard_history = on),
+                ),
+            )
+            .description("Text, images and copied files, kept on disk. Passwords (copies marked concealed) are never kept."),
+            hotkey_item("Clipboard hotkey", "Opens the clipboard history.", &self.clipboard_key, Intent::Clipboard, cx),
+            SettingItem::new(
+                "Entries kept",
+                SettingField::number_input(
+                    NumberFieldOptions { min: 10.0, max: 5000.0, step: 50.0 },
+                    |cx| live::current(cx).clipboard_max as f64,
+                    |v, cx| live::update(cx, |c| c.clipboard_max = v.clamp(10.0, 5000.0) as usize),
+                ),
+            ),
+            SettingItem::new(
+                "Days kept",
+                SettingField::number_input(
+                    NumberFieldOptions { min: 1.0, max: 365.0, step: 1.0 },
+                    |cx| live::current(cx).clipboard_days as f64,
+                    |v, cx| live::update(cx, |c| c.clipboard_days = v.clamp(1.0, 365.0) as u64),
+                ),
+            ),
+            SettingItem::new(
+                format!("{count} entries now"),
+                SettingField::render(move |_, _, _| {
+                    let view = view.clone();
+                    Button::new("clear-clipboard")
+                        .ghost()
+                        .label(if confirm { "Click again to clear" } else { "Clear History" })
+                        .disabled(count == 0)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                if v.confirm_clear_clipboard {
+                                    if let Some(store) = cx.try_global::<crate::ClipboardStore>().map(|s| s.0.clone()) {
+                                        store.clear();
+                                    }
+                                    v.confirm_clear_clipboard = false;
+                                } else {
+                                    v.confirm_clear_clipboard = true;
+                                }
+                                cx.notify();
+                            });
+                        })
+                }),
+            ),
         ])
     }
 

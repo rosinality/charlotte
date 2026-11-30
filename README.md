@@ -17,10 +17,30 @@ Quit outil first: charlotte takes over its hotkeys.
 | **⌥Space** | Translate the selection |
 | **⌥⇧Space** | check the selection's grammar |
 | **⌃⌥A** | selection actions: what can be done with the selected text (its modes, Open Link, Search the Web) |
+| **⌃⌥V** | clipboard history: ↩ pastes into the app you were in, ⌘↩ copies, ⌘K for Delete / Open Link / Clear All |
 
 Pressing the same hotkey again closes the panel. A mode's hotkey while the panel is open switches to that mode.
 
-**Search:** type to filter apps, commands and saved results. With an empty field, it lists what you use most;
+**Search** also answers:
+- **Calculations:** `24*17`, `2^10`, `sqrt 2`. ↩ copies the answer.
+- **Unit conversions:** `3 km in miles`, `100 f to c`, `2 gb in mb`.
+- **Currency:** `100 usd in krw`, using ECB rates from frankfurter.dev; fetched only for a currency query and cached for 12 h.
+- **Files and folders:** your home folder, through Spotlight's index; no file is opened to show them.
+- **Dictionary definitions** (↩ opens Dictionary.app).
+- **Keyword web searches:** `g …`, `yt …`, `wiki …`, `nv …`, `map …`, editable as `quicklinks` in config.toml.
+- **A fallback:** "Search Google for …" last.
+
+Files and the dictionary arrive a moment after you stop typing, below the apps; the chosen row doesn't jump. ⌘K opens
+actions for the chosen row:
+- apps: Show in Finder, Copy Path, and Hide / Quit / Force Quit when running;
+- files: Quick Look, Show in Finder, Copy Path;
+- links: Copy Link.
+
+⌘↩ shows a file or app in Finder. `quit <app>` lists running apps to quit. System commands: Lock Screen, Sleep,
+Restart, Shut Down, Log Out (macOS confirms these), Empty Trash (↩ twice), Toggle Dark Mode, Start Screen Saver. In
+a mode, ⌘M switches the model; the choice is saved for that mode.
+
+Type to filter apps, commands and saved results. With an empty field, it lists what you use most;
 matches you open often and recently rank higher. You can type English, the Korean display name, or Spotlight's alternate names ("browser", 사파리). ↑ ↓ (or ⌃P ⌃N) choose, ↩ runs, and Esc or a click elsewhere closes. Choosing "Translate" or "Grammar" opens that mode with an empty field to type or paste into. To quit, search for "Quit Charlotte".
 
 **Modes** (outil's Translate and Grammar):
@@ -88,6 +108,10 @@ Charlotte at Login (a LaunchAgent; only when running as Charlotte.app), and Quit
   is worth 200). Kept in `usage.json`.
 - **Icons** (`src/icons.rs`): Finder's icons are drawn to 128 px PNGs on a worker thread at launch and cached in
   `~/Library/Caches/charlotte/icons`.
+- **Clipboard history** (`src/clipboard.rs`): a small index in memory; text and images on disk; 256 px thumbnails in
+  the list. An image is read and converted by a short-lived helper process (`charlotte --clip-image`), so even a 50 MB
+  copy leaves the app at its usual ~16 MB. Never kept: copies marked concealed or transient (password managers,
+  lisette), charlotte's own clipboard borrowing, and apps in `clipboard_ignore_apps`.
 - **Matching** (`src/matcher.rs`): nucleo fuzzy score plus a bonus when the query starts the
   name or one of its words; everything NFC.
 

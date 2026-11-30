@@ -35,6 +35,14 @@ pub enum Action {
     Reveal(PathBuf),
     /// Quick Look a file.
     QuickLook(PathBuf),
+    /// A clipboard history entry: ↩ pastes it.
+    Clip(String),
+    /// Show clipboard history in the panel.
+    OpenClipboard,
+    /// Copy a clipboard entry (without pasting), delete it, clear all.
+    ClipCopy(String),
+    ClipDelete(String),
+    ClipClear,
 }
 
 impl Action {
@@ -56,6 +64,8 @@ pub enum Icon {
     Symbol(String),
     /// Finder's icon for a kind of file ("pdf", "folder"); src/icons.rs.
     FileType(String),
+    /// A clipboard image's thumbnail, by entry id.
+    Thumbnail(String),
 }
 
 /// Which group a result belongs to. The list is ordered by tier, then by
@@ -199,6 +209,7 @@ impl Commands {
         let mut items = self.modes.clone();
         items.push(command("Settings", "settings", Action::OpenSettings));
         items.push(command("History", "file-clock", Action::OpenHistory));
+        items.push(command("Clipboard History", "clipboard", Action::OpenClipboard));
         items.push(command("Use Dark Appearance", "moon", Action::SetAppearance("dark".into())));
         items.push(command("Use Light Appearance", "sun", Action::SetAppearance("light".into())));
         items.push(command("Follow System Appearance", "sun-moon", Action::SetAppearance("system".into())));

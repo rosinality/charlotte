@@ -814,6 +814,7 @@ dependencies = [
  "futures",
  "global-hotkey",
  "gpui-kit",
+ "image",
  "libc",
  "nucleo-matcher",
  "objc2 0.6.5",

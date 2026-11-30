@@ -29,6 +29,16 @@ pub struct Config {
     pub modes: Vec<Mode>,
     /// Web searches by keyword ("yt cats"); also offered by title.
     pub quicklinks: Vec<Quicklink>,
+    /// Keep a history of what is copied.
+    pub clipboard_history: bool,
+    /// Opens the clipboard history.
+    pub clipboard_hotkey: Option<String>,
+    /// How many entries, and for how many days.
+    pub clipboard_max: usize,
+    pub clipboard_days: u64,
+    /// Bundle ids whose copies are never kept (password managers and the
+    /// like; most also mark their copies concealed, which is skipped anyway).
+    pub clipboard_ignore_apps: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +123,17 @@ impl Default for Config {
             opacity: 0.92,
             blur: true,
             quicklinks: default_quicklinks(),
+            clipboard_history: true,
+            clipboard_hotkey: Some("ctrl+alt+v".into()),
+            clipboard_max: 500,
+            clipboard_days: 30,
+            clipboard_ignore_apps: vec![
+                "com.1password.1password".into(),
+                "com.agilebits.onepassword7".into(),
+                "com.bitwarden.desktop".into(),
+                "com.apple.keychainaccess".into(),
+                "com.apple.Passwords".into(),
+            ],
             modes: vec![
                 Mode {
                     id: "translate".into(),

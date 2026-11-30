@@ -70,6 +70,11 @@ pub fn wanted(config: &crate::config::Config) -> Vec<(Intent, String)> {
     if let Some(key) = config.actions_hotkey.as_ref().filter(|k| !k.trim().is_empty()) {
         keys.push((Intent::Actions, key.clone()));
     }
+    if config.clipboard_history {
+        if let Some(key) = config.clipboard_hotkey.as_ref().filter(|k| !k.trim().is_empty()) {
+            keys.push((Intent::Clipboard, key.clone()));
+        }
+    }
     for mode in &config.modes {
         if let Some(key) = mode.hotkey.as_ref().filter(|k| !k.trim().is_empty()) {
             keys.push((Intent::Mode(mode.id.clone()), key.clone()));
