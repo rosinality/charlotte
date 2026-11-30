@@ -58,7 +58,10 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     // ⌘, and ⌘Y from search or a mode.
     for ctx in ["Panel", "Panel > Input", "Command", "Command > Input"] {
-        cx.bind_keys([KeyBinding::new("cmd-,", ShowSettings, Some(ctx)), KeyBinding::new("cmd-y", ShowHistory, Some(ctx))]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-,", ShowSettings, Some(ctx)),
+            KeyBinding::new("cmd-y", ShowHistory, Some(ctx)),
+        ]);
     }
 }
 
@@ -213,8 +216,11 @@ fn open(opened: Opened, cx: &mut App) {
     let config = cx.global::<ConfigStore>().0.clone();
     crate::providers::refresh(&config);
     // Never opaque: the corners outside the rounded panel are see-through.
-    let background =
-        if config.blur && config.panel_opacity() < 1.0 { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Transparent };
+    let background = if config.blur && config.panel_opacity() < 1.0 {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Transparent
+    };
     let created: Rc<RefCell<Option<WeakEntity<Panel>>>> = Rc::default();
     let slot = created.clone();
     let result = cx.open_window(
@@ -521,7 +527,14 @@ impl Panel {
 
     /// Show a mode. From a hotkey, `text` is the selection and Esc closes;
     /// already showing a mode, it switches mode on the same text.
-    fn show_mode(&mut self, id: &str, text: Option<String>, from_hotkey: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_mode(
+        &mut self,
+        id: &str,
+        text: Option<String>,
+        from_hotkey: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // From the selection actions list (a click or a mode's hotkey): the mode
         // works on that selection, and Esc closes.
         let text = text.or_else(|| self.actions.as_ref().and_then(|(subject, _)| subject.clone()));
@@ -546,22 +559,23 @@ impl Panel {
             view.esc_closes = from_hotkey;
             view
         });
-        let sub = cx.subscribe_in(&view, window, |this: &mut Self, view, event: &CommandEvent, window, cx| match event {
-            CommandEvent::Back => {
-                if view.read(cx).esc_closes {
-                    this.dismiss(true, window, cx);
-                } else {
-                    this.screen = Screen::Search;
-                    this.input.update(cx, |input, cx| input.focus(window, cx));
-                    cx.notify();
+        let sub =
+            cx.subscribe_in(&view, window, |this: &mut Self, view, event: &CommandEvent, window, cx| match event {
+                CommandEvent::Back => {
+                    if view.read(cx).esc_closes {
+                        this.dismiss(true, window, cx);
+                    } else {
+                        this.screen = Screen::Search;
+                        this.input.update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    }
                 }
-            }
-            CommandEvent::Copied => this.dismiss(true, window, cx),
-            CommandEvent::Replace(text) => {
-                let text = text.clone();
-                close_and_paste(text, cx);
-            }
-        });
+                CommandEvent::Copied => this.dismiss(true, window, cx),
+                CommandEvent::Replace(text) => {
+                    let text = text.clone();
+                    close_and_paste(text, cx);
+                }
+            });
         self.screen = Screen::Command(view, sub);
         cx.notify();
     }
@@ -609,7 +623,12 @@ impl Panel {
         self.armed = None;
         self.rows_logged = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        log!("filter: {} chars, {} items in {} us", self.query.chars().count(), self.items.len(), t.elapsed().as_micros());
+        log!(
+            "filter: {} chars, {} items in {} us",
+            self.query.chars().count(),
+            self.items.len(),
+            t.elapsed().as_micros()
+        );
         if self.actions.is_none() && !self.clipboard && self.provider.is_none() {
             self.start_late(cx);
         }
@@ -774,7 +793,10 @@ impl Panel {
         let _quiet = crate::clipboard::Quiet::start();
         let ok = match entry.kind {
             Kind::Text => store.text(id).map(|t| crate::selection::set_clipboard_text(&t)).is_some(),
-            Kind::Files => store.text(id).map(|t| crate::clipboard::write_pasteboard_files(&t.lines().map(str::to_string).collect::<Vec<_>>())).is_some(),
+            Kind::Files => store
+                .text(id)
+                .map(|t| crate::clipboard::write_pasteboard_files(&t.lines().map(str::to_string).collect::<Vec<_>>()))
+                .is_some(),
             Kind::Image => store.image(id).map(|png| crate::clipboard::write_pasteboard_png(&png)).is_some(),
         };
         if ok {
@@ -836,9 +858,8 @@ impl Panel {
                     _ => false,
                 };
                 this.items = items;
-                this.selected = selected
-                    .and_then(|s| this.items.iter().position(|i| same_row(&i.action, &s)))
-                    .unwrap_or(0);
+                this.selected =
+                    selected.and_then(|s| this.items.iter().position(|i| same_row(&i.action, &s))).unwrap_or(0);
                 this.late_pending = false;
                 this.rows_logged = None;
                 // ↩ typed before the rows came: run the fresh first row, never
@@ -913,7 +934,12 @@ impl Panel {
         .detach();
     }
 
-    fn after_provider(&mut self, result: Result<charlotte_provider::Then, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn after_provider(
+        &mut self,
+        result: Result<charlotte_provider::Then, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use charlotte_provider::Then;
         match result {
             Ok(Then::Close) => self.dismiss(true, window, cx),
@@ -941,7 +967,8 @@ impl Panel {
             return;
         }
         let Some(Action::Provider(a)) = self.items.get(self.selected).map(|i| &i.action) else { return };
-        let Some(x) = a.actions.iter().find(|x| x.shortcut.as_deref().is_some_and(|s| shortcut_matches(s, &event.keystroke)))
+        let Some(x) =
+            a.actions.iter().find(|x| x.shortcut.as_deref().is_some_and(|s| shortcut_matches(s, &event.keystroke)))
         else {
             return;
         };
@@ -1109,13 +1136,16 @@ impl Panel {
     fn open_window(&mut self, settings: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(false, window, cx);
         cx.spawn(async move |_, cx| {
-            let _ = cx.update(|cx| {
-                if settings {
-                    crate::settings_window::open(0, cx)
-                } else {
-                    crate::history_window::open(cx)
-                }
-            });
+            let _ =
+                cx.update(
+                    |cx| {
+                        if settings {
+                            crate::settings_window::open(0, cx)
+                        } else {
+                            crate::history_window::open(cx)
+                        }
+                    },
+                );
         })
         .detach();
     }
@@ -1164,14 +1194,19 @@ impl Panel {
         let theme = cx.theme();
         let count = self.items.len();
         let waiting = self.provider.is_some() && self.late_pending;
-        let status = (!self.query.trim().is_empty() && count == 0).then_some(if waiting { "Searching…" } else { "Nothing found" });
+        let status = (!self.query.trim().is_empty() && count == 0).then_some(if waiting {
+            "Searching…"
+        } else {
+            "Nothing found"
+        });
         // Selection actions: what they work on.
         let subject = self.actions.as_ref().map(|(text, _)| match text {
             Some(text) => format!("“{}”", text.trim().chars().take(120).collect::<String>().replace('\n', " ")),
             None => "No text selected".into(),
         });
         // Searching one app ("pw …"): which.
-        let subject = subject.or_else(|| self.provider.as_deref().and_then(crate::providers::title).map(|t| format!("Searching {t}")));
+        let subject = subject
+            .or_else(|| self.provider.as_deref().and_then(crate::providers::title).map(|t| format!("Searching {t}")));
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_prev))
@@ -1185,13 +1220,7 @@ impl Panel {
             .flex_col()
             .when_some(subject, |d, subject| {
                 d.child(
-                    div()
-                        .px_4()
-                        .pt_3()
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .truncate()
-                        .child(subject),
+                    div().px_4().pt_3().text_size(px(12.)).text_color(theme.muted_foreground).truncate().child(subject),
                 )
             })
             .child(
@@ -1263,7 +1292,11 @@ impl Panel {
         };
         let primary = provider.as_deref().unwrap_or(primary);
         let hint = |keys: &str, what: &str| {
-            div().flex().gap_1().child(div().text_color(theme.foreground).child(keys.to_string())).child(what.to_string())
+            div()
+                .flex()
+                .gap_1()
+                .child(div().text_color(theme.foreground).child(keys.to_string()))
+                .child(what.to_string())
         };
         div()
             .flex()
@@ -1404,7 +1437,8 @@ fn shortcut_matches(shortcut: &str, keystroke: &Keystroke) -> bool {
     let parts: Vec<String> = shortcut.split('+').map(|p| p.trim().to_lowercase()).collect();
     let Some((key, mods)) = parts.split_last() else { return false };
     let has = |names: &[&str]| mods.iter().any(|m| names.contains(&m.as_str()));
-    let (cmd, ctrl, alt, shift) = (has(&["cmd", "command"]), has(&["ctrl", "control"]), has(&["alt", "opt", "option"]), has(&["shift"]));
+    let (cmd, ctrl, alt, shift) =
+        (has(&["cmd", "command"]), has(&["ctrl", "control"]), has(&["alt", "opt", "option"]), has(&["shift"]));
     let m = &keystroke.modifiers;
     (cmd || ctrl || alt)
         && m.platform == cmd

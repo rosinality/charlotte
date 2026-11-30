@@ -17,7 +17,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::setting::{NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings};
+use gpui_kit::component::setting::{
+    NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Root};
 use std::collections::HashMap;
 
@@ -181,7 +183,9 @@ impl SettingsView {
             let hotkey = {
                 let id = id.clone();
                 let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("none").default_value(mode.hotkey.clone().unwrap_or_default())
+                    InputState::new(window, cx)
+                        .placeholder("none")
+                        .default_value(mode.hotkey.clone().unwrap_or_default())
                 });
                 let sub = cx.subscribe_in(&input, window, move |_, input, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -196,9 +200,8 @@ impl SettingsView {
                 });
                 HotkeyField { input, _sub: sub }
             };
-            let instructions = cx.new(|cx| {
-                TextareaState::new(window, cx).auto_grow(4, 12).default_value(mode.instructions.clone())
-            });
+            let instructions =
+                cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 12).default_value(mode.instructions.clone()));
             let sub = {
                 let id = id.clone();
                 cx.subscribe(&instructions, move |_, input, event: &InputEvent, cx| {
@@ -260,11 +263,14 @@ impl SettingsView {
             SettingGroup::new().title("Startup and history").items([
                 SettingItem::new(
                     "Open at login",
-                    SettingField::switch(|_| crate::login::is_enabled(), |on, _| {
-                        if let Err(e) = crate::login::set(on) {
-                            crate::log!("open at login: {e}");
-                        }
-                    }),
+                    SettingField::switch(
+                        |_| crate::login::is_enabled(),
+                        |on, _| {
+                            if let Err(e) = crate::login::set(on) {
+                                crate::log!("open at login: {e}");
+                            }
+                        },
+                    ),
                 )
                 .disabled(!bundled)
                 .description(if bundled {
@@ -296,7 +302,9 @@ impl SettingsView {
                     |on, cx| live::update(cx, |c| c.clipboard_history = on),
                 ),
             )
-            .description("Text, images and copied files, kept on disk. Passwords (copies marked concealed) are never kept."),
+            .description(
+                "Text, images and copied files, kept on disk. Passwords (copies marked concealed) are never kept.",
+            ),
             hotkey_item("Clipboard hotkey", "Opens the clipboard history.", &self.clipboard_key, Intent::Clipboard, cx),
             SettingItem::new(
                 "Entries kept",
@@ -341,38 +349,45 @@ impl SettingsView {
     }
 
     fn appearance_page(&self) -> SettingPage {
-        let appearances: Vec<(SharedString, SharedString)> =
-            vec![("system".into(), "Follow macOS".into()), ("light".into(), "Light".into()), ("dark".into(), "Dark".into())];
-        SettingPage::new("Appearance").group(SettingGroup::new().items([
-            SettingItem::new(
-                "Appearance",
-                SettingField::dropdown(
-                    appearances,
-                    |cx| live::current(cx).appearance.clone().into(),
-                    |v, cx| live::update(cx, |c| c.appearance = v.to_string()),
+        let appearances: Vec<(SharedString, SharedString)> = vec![
+            ("system".into(), "Follow macOS".into()),
+            ("light".into(), "Light".into()),
+            ("dark".into(), "Dark".into()),
+        ];
+        SettingPage::new("Appearance").group(
+            SettingGroup::new().items([
+                SettingItem::new(
+                    "Appearance",
+                    SettingField::dropdown(
+                        appearances,
+                        |cx| live::current(cx).appearance.clone().into(),
+                        |v, cx| live::update(cx, |c| c.appearance = v.to_string()),
+                    ),
                 ),
-            ),
-            SettingItem::new(
-                "Opacity",
-                SettingField::number_input(
-                    NumberFieldOptions { min: 0.5, max: 1.0, step: 0.02 },
-                    |cx| (live::current(cx).opacity * 100.).round() / 100.,
-                    |v, cx| live::update(cx, |c| c.opacity = (v.clamp(0.5, 1.0) * 100.).round() / 100.),
-                ),
-            )
-            .description("0.5 is see-through, 1.0 solid. Applies the next time the panel opens."),
-            SettingItem::new(
-                "Blur",
-                SettingField::switch(|cx| live::current(cx).blur, |on, cx| live::update(cx, |c| c.blur = on)),
-            )
-            .description("Frost what is behind the panel. Applies the next time the panel opens."),
-        ]))
+                SettingItem::new(
+                    "Opacity",
+                    SettingField::number_input(
+                        NumberFieldOptions { min: 0.5, max: 1.0, step: 0.02 },
+                        |cx| (live::current(cx).opacity * 100.).round() / 100.,
+                        |v, cx| live::update(cx, |c| c.opacity = (v.clamp(0.5, 1.0) * 100.).round() / 100.),
+                    ),
+                )
+                .description("0.5 is see-through, 1.0 solid. Applies the next time the panel opens."),
+                SettingItem::new(
+                    "Blur",
+                    SettingField::switch(|cx| live::current(cx).blur, |on, cx| live::update(cx, |c| c.blur = on)),
+                )
+                .description("Frost what is behind the panel. Applies the next time the panel opens."),
+            ]),
+        )
     }
 
     fn languages_page(&self) -> SettingPage {
         SettingPage::new("Languages").group(
             SettingGroup::new()
-                .description("Translate turns text into the first language, or into the second when it is already in the first.")
+                .description(
+                    "Translate turns text into the first language, or into the second when it is already in the first.",
+                )
                 .items([
                     SettingItem::new(
                         "Translate into",
@@ -412,7 +427,14 @@ impl SettingsView {
             .groups(groups)
     }
 
-    fn mode_group(&self, n: usize, mode: &Mode, only_one: bool, inputs: &ModeInputs, cx: &mut Context<Self>) -> SettingGroup {
+    fn mode_group(
+        &self,
+        n: usize,
+        mode: &Mode,
+        only_one: bool,
+        inputs: &ModeInputs,
+        cx: &mut Context<Self>,
+    ) -> SettingGroup {
         let id = mode.id.clone();
         // Setters find the mode by id when called (an index could point at
         // another mode after one is removed).
@@ -532,29 +554,35 @@ impl SettingsView {
                         .gap_2()
                         .items_center()
                         .child(div().flex_1().child(Input::new(&input)))
-                        .child(Button::new(SharedString::from(format!("save-{name}"))).primary().label("Save").on_click(
-                            move |_, window, cx| {
-                                let key = save_input.read(cx).value().trim().to_string();
-                                if key.is_empty() {
-                                    return;
-                                }
-                                let result = llm::set_key(provider, &key);
-                                save_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                let _ = save_view.update(cx, |v, cx| {
-                                    v.key_status.insert(name, result.map(|_| "Saved.".into()).unwrap_or_else(|e| e));
-                                    cx.notify();
-                                });
-                            },
-                        ))
-                        .child(Button::new(SharedString::from(format!("remove-{name}"))).ghost().label("Remove").on_click(
-                            move |_, _, cx| {
-                                let result = llm::set_key(provider, "");
-                                let _ = remove_view.update(cx, |v, cx| {
-                                    v.key_status.insert(name, result.map(|_| "Removed.".into()).unwrap_or_else(|e| e));
-                                    cx.notify();
-                                });
-                            },
-                        ))
+                        .child(
+                            Button::new(SharedString::from(format!("save-{name}"))).primary().label("Save").on_click(
+                                move |_, window, cx| {
+                                    let key = save_input.read(cx).value().trim().to_string();
+                                    if key.is_empty() {
+                                        return;
+                                    }
+                                    let result = llm::set_key(provider, &key);
+                                    save_input.update(cx, |i, cx| i.set_value("", window, cx));
+                                    let _ = save_view.update(cx, |v, cx| {
+                                        v.key_status
+                                            .insert(name, result.map(|_| "Saved.".into()).unwrap_or_else(|e| e));
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("remove-{name}"))).ghost().label("Remove").on_click(
+                                move |_, _, cx| {
+                                    let result = llm::set_key(provider, "");
+                                    let _ = remove_view.update(cx, |v, cx| {
+                                        v.key_status
+                                            .insert(name, result.map(|_| "Removed.".into()).unwrap_or_else(|e| e));
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
                 }),
             )
             .layout(Axis::Vertical)
@@ -572,7 +600,10 @@ impl SettingsView {
 /// A hotkey row: the field, and what is actually active if it differs.
 fn hotkey_item(title: &'static str, about: &str, field: &HotkeyField, intent: Intent, cx: &App) -> SettingItem {
     let input = field.input.clone();
-    let status = match (cx.try_global::<hotkeys::Hotkeys>().and_then(|h| h.errors.get(&intent).cloned()), hotkeys::active(&intent, cx)) {
+    let status = match (
+        cx.try_global::<hotkeys::Hotkeys>().and_then(|h| h.errors.get(&intent).cloned()),
+        hotkeys::active(&intent, cx),
+    ) {
         (Some(error), Some(active)) => format!(" Couldn't use that ({error}); still {active}."),
         (Some(error), None) => format!(" Couldn't use that ({error})."),
         _ => String::new(),
@@ -598,7 +629,8 @@ fn add_mode(cx: &mut App) {
             task: "rewrite".into(),
             diff: false,
             icon: Some("wand-sparkles".into()),
-            instructions: "Rewrite the text so it reads clearly and naturally, keeping its meaning and language.".into(),
+            instructions: "Rewrite the text so it reads clearly and naturally, keeping its meaning and language."
+                .into(),
         });
     });
 }

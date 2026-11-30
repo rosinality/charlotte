@@ -27,7 +27,11 @@ pub enum Provider {
 
 impl Provider {
     pub fn of(model: &str) -> Self {
-        if model.starts_with("gemini") { Provider::Gemini } else { Provider::Claude }
+        if model.starts_with("gemini") {
+            Provider::Gemini
+        } else {
+            Provider::Claude
+        }
     }
 
     fn account(self) -> &'static str {

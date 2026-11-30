@@ -134,7 +134,9 @@ impl HistoryView {
         if entries.is_empty() {
             return;
         }
-        let at = self.selected_index(&entries).map_or(0, |i| (i as isize + by).clamp(0, entries.len() as isize - 1) as usize);
+        let at = self
+            .selected_index(&entries)
+            .map_or(0, |i| (i as isize + by).clamp(0, entries.len() as isize - 1) as usize);
         self.selected = Some(entries[at].id.clone());
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         self.note = None;
@@ -147,7 +149,8 @@ impl HistoryView {
         let id = entries[at].id.clone();
         cx.global_mut::<HistoryStore>().0.delete(&id);
         // Select the next one (or the previous, at the end).
-        self.selected = entries.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| entries.get(i))).map(|e| e.id.clone());
+        self.selected =
+            entries.get(at + 1).or_else(|| at.checked_sub(1).and_then(|i| entries.get(i))).map(|e| e.id.clone());
         self.note = Some("Deleted.".into());
         cx.notify();
     }
@@ -182,20 +185,23 @@ impl HistoryView {
                 cx.notify();
             }))
             .child(div().text_size(px(13.)).truncate().child(first(&entry.output)))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(format!("{} · {} · {}", self.mode_title(&entry.mode, cx), history::label(&entry.date), first(&entry.input))),
-            )
+            .child(div().text_size(px(11.)).text_color(theme.muted_foreground).truncate().child(format!(
+                "{} · {} · {}",
+                self.mode_title(&entry.mode, cx),
+                history::label(&entry.date),
+                first(&entry.input)
+            )))
             .into_any_element()
     }
 
     fn render_detail(&self, entry: Option<&Entry>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let Some(entry) = entry else {
-            return div().p_6().text_color(theme.muted_foreground).child("Choose a result on the left.").into_any_element();
+            return div()
+                .p_6()
+                .text_color(theme.muted_foreground)
+                .child("Choose a result on the left.")
+                .into_any_element();
         };
         let label = |s: &str| div().text_size(px(11.)).text_color(theme.muted_foreground).child(s.to_string());
         let (output, input, id) = (entry.output.clone(), entry.input.clone(), entry.id.clone());
@@ -217,7 +223,9 @@ impl HistoryView {
             .child(div().text_size(px(14.)).child(entry.input.clone()))
             .child(label("Result"))
             .child(div().text_size(px(15.)).child(entry.output.clone()))
-            .when_some(entry.notes.clone(), |d, notes| d.child(label("Note")).child(div().text_size(px(13.)).child(notes)))
+            .when_some(entry.notes.clone(), |d, notes| {
+                d.child(label("Note")).child(div().text_size(px(13.)).child(notes))
+            })
             .child(
                 div()
                     .flex()
@@ -237,10 +245,12 @@ impl HistoryView {
                             cx.notify();
                         },
                     )))
-                    .child(Button::new("delete").ghost().label("Delete").on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(id.clone());
-                        this.delete_selected(cx);
-                    })))
+                    .child(Button::new("delete").ghost().label("Delete").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.selected = Some(id.clone());
+                            this.delete_selected(cx);
+                        },
+                    )))
                     .when_some(self.note.clone(), |d, note| {
                         d.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(note))
                     }),
@@ -304,29 +314,36 @@ impl Render for HistoryView {
                         },
                     )))
                     .child(
-                        div().flex_1().min_h_0().px_2().when(count == 0, |d| {
-                            d.child(div().p_3().text_size(px(12.)).text_color(muted).child(if total == 0 {
-                                "No saved results yet."
-                            } else {
-                                "Nothing matches."
-                            }))
-                        }).when(count > 0, |d| {
-                            d.child(
-                                uniform_list(
-                                    "history",
-                                    count,
-                                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                                        let entries = this.entries(cx);
-                                        let selected = this.selected_index(&entries);
-                                        range
-                                            .filter_map(|i| entries.get(i).map(|e| this.render_row(e, Some(i) == selected, cx)))
-                                            .collect::<Vec<_>>()
-                                    }),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .px_2()
+                            .when(count == 0, |d| {
+                                d.child(div().p_3().text_size(px(12.)).text_color(muted).child(if total == 0 {
+                                    "No saved results yet."
+                                } else {
+                                    "Nothing matches."
+                                }))
+                            })
+                            .when(count > 0, |d| {
+                                d.child(
+                                    uniform_list(
+                                        "history",
+                                        count,
+                                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                            let entries = this.entries(cx);
+                                            let selected = this.selected_index(&entries);
+                                            range
+                                                .filter_map(|i| {
+                                                    entries.get(i).map(|e| this.render_row(e, Some(i) == selected, cx))
+                                                })
+                                                .collect::<Vec<_>>()
+                                        }),
+                                    )
+                                    .track_scroll(&self.scroll)
+                                    .size_full(),
                                 )
-                                .track_scroll(&self.scroll)
-                                .size_full(),
-                            )
-                        }),
+                            }),
                     )
                     .child(
                         div()
@@ -340,7 +357,11 @@ impl Render for HistoryView {
                             .child(
                                 Button::new("clear-all")
                                     .ghost()
-                                    .label(if confirm { format!("Clear all {total}? Click again") } else { "Clear All".into() })
+                                    .label(if confirm {
+                                        format!("Clear all {total}? Click again")
+                                    } else {
+                                        "Clear All".into()
+                                    })
                                     .disabled(total == 0)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.confirm_clear {

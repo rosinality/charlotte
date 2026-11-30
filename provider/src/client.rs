@@ -78,8 +78,10 @@ impl Client {
             std::thread::Builder::new()
                 .name("charlotte-provider-client".into())
                 .spawn(move || {
-                    let mut reader =
-                        BufReader::new(PollRead { stream: read, stopped: Box::new(move || closed.load(Ordering::SeqCst)) });
+                    let mut reader = BufReader::new(PollRead {
+                        stream: read,
+                        stopped: Box::new(move || closed.load(Ordering::SeqCst)),
+                    });
                     let mut buf = Vec::new();
                     while read_line(&mut reader, &mut buf).is_some() {
                         let Ok(reply) = serde_json::from_slice::<Reply>(&buf) else { continue };

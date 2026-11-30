@@ -145,7 +145,8 @@ pub fn draw_png_sized(image: &objc2_app_kit::NSImage, points: f64) -> Option<Vec
         rep.setSize(NSSize::new(points, points));
         // Fit, keeping the aspect ratio, centred.
         let size = image.size();
-        let scale = if size.width > 0. && size.height > 0. { (points / size.width).min(points / size.height) } else { 1. };
+        let scale =
+            if size.width > 0. && size.height > 0. { (points / size.width).min(points / size.height) } else { 1. };
         let (w, h) = (size.width * scale, size.height * scale);
         let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
         NSGraphicsContext::saveGraphicsState_class();

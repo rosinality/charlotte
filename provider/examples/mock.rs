@@ -47,15 +47,19 @@ impl Handler for Mock {
             .iter()
             .filter(|(_, name, user, _)| name.to_lowercase().contains(&q) || user.contains(&q))
             .map(|&(id, name, user, totp)| {
-                let mut actions = vec![
-                    action("password", "Copy Password", None),
-                    action("username", "Copy Username", Some("cmd+u")),
-                ];
+                let mut actions =
+                    vec![action("password", "Copy Password", None), action("username", "Copy Username", Some("cmd+u"))];
                 if totp {
                     actions.push(action("totp", "Copy Code", Some("cmd+t")));
                 }
                 actions.push(action("open", "Open in Mock", Some("cmd+o")));
-                Row { id: id.into(), title: name.into(), subtitle: user.into(), icon: Some("key-round".into()), actions }
+                Row {
+                    id: id.into(),
+                    title: name.into(),
+                    subtitle: user.into(),
+                    icon: Some("key-round".into()),
+                    actions,
+                }
             })
             .collect()
     }

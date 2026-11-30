@@ -49,9 +49,7 @@ impl Usage {
 
     fn frecency(&self, key: &str, now: u64) -> f64 {
         self.uses.get(key).map_or(0., |uses| {
-            uses.iter()
-                .map(|&t| 0.5f64.powf(now.saturating_sub(t) as f64 / 86_400. / HALF_LIFE_DAYS))
-                .sum()
+            uses.iter().map(|&t| 0.5f64.powf(now.saturating_sub(t) as f64 / 86_400. / HALF_LIFE_DAYS)).sum()
         })
     }
 

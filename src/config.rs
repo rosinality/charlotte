@@ -67,7 +67,11 @@ pub struct Quicklink {
 }
 
 pub fn default_quicklinks() -> Vec<Quicklink> {
-    let q = |keyword: &str, title: &str, url: &str| Quicklink { keyword: keyword.into(), title: title.into(), url: url.into() };
+    let q = |keyword: &str, title: &str, url: &str| Quicklink {
+        keyword: keyword.into(),
+        title: title.into(),
+        url: url.into(),
+    };
     vec![
         q("g", "Google", "https://www.google.com/search?q={query}"),
         q("yt", "YouTube", "https://www.youtube.com/results?search_query={query}"),

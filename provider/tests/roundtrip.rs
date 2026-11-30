@@ -97,7 +97,8 @@ fn connections_end_while_pushes_are_written() {
         })
     };
     for _ in 0..150 {
-        let client = Client::connect(&socket, &Trust::same_user_for_development(), Duration::from_secs(1), |_| {}).unwrap();
+        let client =
+            Client::connect(&socket, &Trust::same_user_for_development(), Duration::from_secs(1), |_| {}).unwrap();
         client.search("g", Duration::from_secs(1)).unwrap();
     }
     pusher.join().unwrap();

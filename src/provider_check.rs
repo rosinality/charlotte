@@ -130,8 +130,14 @@ pub fn main(args: &[String]) -> i32 {
         }
         Err(Error::Untrusted(why)) => {
             r.fail(format!("signature check: {why}"));
-            println!("        Charlotte needs {} signed by its own team, and {} must trust", manifest.bundle_id, manifest.title);
-            println!("        {} with Charlotte's team. Are you running the installed Charlotte.app?", charlotte_provider::CHARLOTTE_ID);
+            println!(
+                "        Charlotte needs {} signed by its own team, and {} must trust",
+                manifest.bundle_id, manifest.title
+            );
+            println!(
+                "        {} with Charlotte's team. Are you running the installed Charlotte.app?",
+                charlotte_provider::CHARLOTTE_ID
+            );
             return finish(&r);
         }
         Err(e) => {
@@ -234,7 +240,9 @@ pub fn main(args: &[String]) -> i32 {
         }
         if client.is_alive() {
             match client.search(&query, Duration::from_millis(300)) {
-                Ok(rows) => r.ok(format!("after that, search {query:?}: {} rows (status {:?})", rows.len(), client.status())),
+                Ok(rows) => {
+                    r.ok(format!("after that, search {query:?}: {} rows (status {:?})", rows.len(), client.status()))
+                }
                 Err(e) => r.fail(format!("search after watching: {e}")),
             }
         } else {

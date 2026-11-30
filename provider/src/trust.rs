@@ -19,7 +19,9 @@ pub struct Trust(Kind);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
-    SameTeam { identifier: String },
+    SameTeam {
+        identifier: String,
+    },
     #[cfg(debug_assertions)]
     SameUser,
 }
@@ -106,7 +108,8 @@ extern "C" {
 extern "C" {
     static kSecGuestAttributeAudit: CFTypeRef;
     static kSecCodeInfoTeamIdentifier: CFTypeRef;
-    fn SecCodeCopyGuestWithAttributes(host: CFTypeRef, attrs: CFTypeRef, flags: u32, guest: *mut CFTypeRef) -> OSStatus;
+    fn SecCodeCopyGuestWithAttributes(host: CFTypeRef, attrs: CFTypeRef, flags: u32, guest: *mut CFTypeRef)
+        -> OSStatus;
     fn SecCodeCheckValidity(code: CFTypeRef, flags: u32, requirement: CFTypeRef) -> OSStatus;
     fn SecRequirementCreateWithString(text: CFTypeRef, flags: u32, requirement: *mut CFTypeRef) -> OSStatus;
     fn SecCodeCopySelf(flags: u32, code: *mut CFTypeRef) -> OSStatus;

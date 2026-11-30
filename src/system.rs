@@ -118,7 +118,8 @@ impl Command {
                 "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode",
             ),
             Command::ScreenSaver => {
-                let mut child = std::process::Command::new("/usr/bin/open").args(["-a", "ScreenSaverEngine"]).spawn()?;
+                let mut child =
+                    std::process::Command::new("/usr/bin/open").args(["-a", "ScreenSaverEngine"]).spawn()?;
                 std::thread::spawn(move || child.wait());
                 Ok(())
             }
@@ -130,7 +131,10 @@ impl Command {
 /// Lock Screen uses).
 fn lock_screen() {
     unsafe {
-        let lib = libc::dlopen(c"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login".as_ptr(), libc::RTLD_LAZY);
+        let lib = libc::dlopen(
+            c"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login".as_ptr(),
+            libc::RTLD_LAZY,
+        );
         if lib.is_null() {
             crate::log!("lock screen: login.framework not found");
             return;
@@ -167,7 +171,8 @@ impl Source for Commands {
             .iter()
             .filter(|c| long_enough || !c.drastic())
             .filter_map(|&c| {
-                let score = std::iter::once(c.title()).chain(c.keywords().iter().copied()).filter_map(|n| q.score(n)).max()?;
+                let score =
+                    std::iter::once(c.title()).chain(c.keywords().iter().copied()).filter_map(|n| q.score(n)).max()?;
                 let score = if c.drastic() { score.saturating_sub(DRASTIC_PENALTY) } else { score };
                 Some(Item {
                     title: c.title().into(),
@@ -290,7 +295,8 @@ mod tests {
                     .collect()
             }
         }
-        let sources: Vec<std::sync::Arc<dyn Source>> = vec![std::sync::Arc::new(OneApp("Sleek Notes")), std::sync::Arc::new(Commands)];
+        let sources: Vec<std::sync::Arc<dyn Source>> =
+            vec![std::sync::Arc::new(OneApp("Sleek Notes")), std::sync::Arc::new(Commands)];
         for q in ["sle", "slee"] {
             let items = crate::source::search(&sources, q, 5, &Default::default());
             assert_eq!(items[0].title, "Sleek Notes", "{q}: {items:?}");

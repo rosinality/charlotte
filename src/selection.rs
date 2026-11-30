@@ -99,7 +99,11 @@ pub fn accessibility_selection() -> AxSelection {
         // Owned (Copy rule); toll-free bridged to NSString.
         let text: Retained<NSString> = Retained::from_raw(selected.cast()).expect("non-null");
         let text = text.to_string();
-        if text.is_empty() { AxSelection::Empty } else { AxSelection::Text(text) }
+        if text.is_empty() {
+            AxSelection::Empty
+        } else {
+            AxSelection::Text(text)
+        }
     }
 }
 

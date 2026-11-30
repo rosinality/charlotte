@@ -79,8 +79,10 @@ impl Store {
 
     fn open_in(dir: PathBuf, max: usize, days: u64) -> Self {
         let _ = std::fs::create_dir_all(&dir);
-        let entries: Vec<Entry> =
-            std::fs::read(dir.join("index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let entries: Vec<Entry> = std::fs::read(dir.join("index.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let store = Self {
             dir,
             entries: Arc::new(RwLock::new(entries)),
@@ -160,7 +162,8 @@ impl Store {
         if text.trim().is_empty() {
             return;
         }
-        let preview: String = nfc(&text.split_whitespace().collect::<Vec<_>>().join(" ")).chars().take(PREVIEW_CHARS).collect();
+        let preview: String =
+            nfc(&text.split_whitespace().collect::<Vec<_>>().join(" ")).chars().take(PREVIEW_CHARS).collect();
         let entry = Entry {
             id: uuid::Uuid::new_v4().simple().to_string(),
             kind: Kind::Text,
@@ -182,7 +185,9 @@ impl Store {
         let joined = paths.join("\n");
         let names: Vec<String> = paths
             .iter()
-            .map(|p| nfc(&std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+            .map(|p| {
+                nfc(&std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            })
             .collect();
         let entry = Entry {
             id: uuid::Uuid::new_v4().simple().to_string(),
@@ -272,7 +277,12 @@ impl Store {
         let cutoff = now().saturating_sub(days * 86_400);
         let gone: Vec<String> = {
             let Ok(entries) = self.entries.read() else { return };
-            entries.iter().enumerate().filter(|(i, e)| *i >= max || e.time < cutoff).map(|(_, e)| e.id.clone()).collect()
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| *i >= max || e.time < cutoff)
+                .map(|(_, e)| e.id.clone())
+                .collect()
         };
         if gone.is_empty() {
             return;
@@ -376,7 +386,13 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].preview, "entry 4");
         // The pruned ones' files are gone too.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "txt")).count(), 3);
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "txt"))
+                .count(),
+            3
+        );
         s.delete(&entries[0].id);
         assert_eq!(s.entries().len(), 2);
         s.clear();
@@ -678,10 +694,8 @@ pub fn write_pasteboard_files(paths: &[String]) {
     use objc2_foundation::{NSArray, NSString, NSURL};
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
-    let urls: Vec<objc2::rc::Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
-        .iter()
-        .map(|p| ProtocolObject::from_retained(NSURL::fileURLWithPath(&NSString::from_str(p))))
-        .collect();
+    let urls: Vec<objc2::rc::Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+        paths.iter().map(|p| ProtocolObject::from_retained(NSURL::fileURLWithPath(&NSString::from_str(p)))).collect();
     pasteboard.writeObjects(&NSArray::from_retained_slice(&urls));
 }
 
@@ -707,12 +721,17 @@ mod decode_tests {
 #[cfg(test)]
 mod memory_tests {
     fn footprint_mb() -> f64 {
-        let out = std::process::Command::new("/usr/bin/footprint").arg(std::process::id().to_string()).output().unwrap();
+        let out =
+            std::process::Command::new("/usr/bin/footprint").arg(std::process::id().to_string()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         let line = text.lines().find(|l| l.contains("phys_footprint:")).unwrap_or("").to_string();
         let mut parts = line.split_whitespace().skip(1);
         let n: f64 = parts.next().unwrap_or("0").parse().unwrap_or(0.0);
-        if parts.next() == Some("GB") { n * 1024.0 } else { n }
+        if parts.next() == Some("GB") {
+            n * 1024.0
+        } else {
+            n
+        }
     }
 
     /// CHARLOTTE_TEST_TIFF: a large TIFF; converting it many times must not grow memory.
@@ -740,5 +759,9 @@ fn memory_tests_footprint() -> f64 {
     let line = text.lines().find(|l| l.contains("phys_footprint:")).unwrap_or("").to_string();
     let mut parts = line.split_whitespace().skip(1);
     let n: f64 = parts.next().unwrap_or("0").parse().unwrap_or(0.0);
-    if parts.next() == Some("GB") { n * 1024.0 } else { n }
+    if parts.next() == Some("GB") {
+        n * 1024.0
+    } else {
+        n
+    }
 }

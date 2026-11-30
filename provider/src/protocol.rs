@@ -36,18 +36,35 @@ pub enum RequestBody {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
-    Hello { id: u64, version: u32, status: Status },
-    Rows { id: u64, rows: Vec<Row> },
-    Done { id: u64, then: Then },
-    Error { id: u64, message: String },
+    Hello {
+        id: u64,
+        version: u32,
+        status: Status,
+    },
+    Rows {
+        id: u64,
+        rows: Vec<Row>,
+    },
+    Done {
+        id: u64,
+        then: Then,
+    },
+    Error {
+        id: u64,
+        message: String,
+    },
     /// Pushed whenever the state changes (no request).
-    Status { status: Status },
+    Status {
+        status: Status,
+    },
 }
 
 impl Reply {
     pub fn id(&self) -> Option<u64> {
         match self {
-            Reply::Hello { id, .. } | Reply::Rows { id, .. } | Reply::Done { id, .. } | Reply::Error { id, .. } => Some(*id),
+            Reply::Hello { id, .. } | Reply::Rows { id, .. } | Reply::Done { id, .. } | Reply::Error { id, .. } => {
+                Some(*id)
+            }
             Reply::Status { .. } => None,
         }
     }
@@ -151,7 +168,8 @@ mod tests {
         assert_eq!(serde_json::to_string(&reply).unwrap(), r#"{"type":"done","id":4,"then":"paste"}"#);
         let s: Reply = serde_json::from_str(r#"{"type":"status","status":"signed_out"}"#).unwrap();
         assert_eq!(s, Reply::Status { status: Status::SignedOut });
-        let row: Row = serde_json::from_str(r#"{"id":"x","title":"GitHub","actions":[{"id":"copy","title":"Copy"}]}"#).unwrap();
+        let row: Row =
+            serde_json::from_str(r#"{"id":"x","title":"GitHub","actions":[{"id":"copy","title":"Copy"}]}"#).unwrap();
         assert_eq!(row.subtitle, "");
         assert!(row.problem().is_none());
     }

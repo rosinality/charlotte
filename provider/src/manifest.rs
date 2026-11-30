@@ -21,7 +21,7 @@ pub struct Manifest {
     /// The app's bundle id. Charlotte starts it with `open -g -b` when the
     /// socket isn't there, and requires this identifier in its signature.
     pub bundle_id: String,
-    /// The Unix socket the app listens on (under 100 bytes).
+    /// The Unix socket the app listens on (an absolute path under 104 bytes).
     pub socket: PathBuf,
     /// Typed before the query to search this provider ("pw github"). The
     /// user may change it in Charlotte.
@@ -62,7 +62,8 @@ impl Manifest {
 
     /// What is wrong with it, if anything.
     pub fn problem(&self) -> Option<String> {
-        if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        if self.name.is_empty() || !self.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
             return Some(format!("name {:?}: use lowercase letters, digits and '-'", self.name));
         }
         if self.bundle_id.is_empty() {

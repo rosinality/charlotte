@@ -104,13 +104,12 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
         if hk.registered.get(&intent).is_some_and(|r| r.spec == spec) {
             continue;
         }
-        let result = spec
-            .parse::<HotKey>()
-            .map_err(|e| format!("not a hotkey: {e}"))
-            .and_then(|h| hk.manager.register(h).map(|_| h).map_err(|e| match e {
-                    global_hotkey::Error::AlreadyRegistered(_) => "another app already uses it".to_string(),
-                    e => e.to_string(),
-                }));
+        let result = spec.parse::<HotKey>().map_err(|e| format!("not a hotkey: {e}")).and_then(|h| {
+            hk.manager.register(h).map(|_| h).map_err(|e| match e {
+                global_hotkey::Error::AlreadyRegistered(_) => "another app already uses it".to_string(),
+                e => e.to_string(),
+            })
+        });
         match result {
             Ok(hotkey) => {
                 if let Some(old) = hk.registered.remove(&intent) {

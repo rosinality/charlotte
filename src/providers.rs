@@ -42,10 +42,13 @@ pub fn refresh(config: &crate::config::Config) {
                 if !settings.enabled {
                     continue;
                 }
-                let keyword = settings.keyword.filter(|k| !k.trim().is_empty()).unwrap_or_else(|| manifest.keyword.clone());
+                let keyword =
+                    settings.keyword.filter(|k| !k.trim().is_empty()).unwrap_or_else(|| manifest.keyword.clone());
                 providers.push(Provider { manifest, keyword });
             }
-            Err((path, e)) => crate::log!("providers: {} doesn't read: {e}", path.file_name().unwrap_or_default().to_string_lossy()),
+            Err((path, e)) => {
+                crate::log!("providers: {} doesn't read: {e}", path.file_name().unwrap_or_default().to_string_lossy())
+            }
         }
     }
     if let Ok(mut f) = found().write() {
@@ -292,7 +295,11 @@ impl Source for Commands {
                     .into_iter()
                     .filter_map(|n| q.score(n))
                     .max()?;
-                let description = if p.manifest.description.is_empty() { String::new() } else { format!("{} · ", p.manifest.description) };
+                let description = if p.manifest.description.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} · ", p.manifest.description)
+                };
                 Some(Item {
                     title,
                     subtitle: format!("{description}or type “{} ”", p.keyword),

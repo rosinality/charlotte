@@ -150,7 +150,8 @@ mod tests {
 
     #[test]
     fn cross_rates() {
-        let rates: HashMap<String, f64> = [("EUR", 1.0), ("USD", 1.1), ("KRW", 1463.0)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let rates: HashMap<String, f64> =
+            [("EUR", 1.0), ("USD", 1.1), ("KRW", 1463.0)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         let krw = convert_with(100.0, "USD", "KRW", &rates).unwrap();
         assert!((krw - 133_000.0).abs() < 1.0, "{krw}");
         assert_eq!(convert_with(1.0, "USD", "XYZ", &rates), None);

@@ -24,7 +24,9 @@ pub fn define(word: &str) -> Option<String> {
     let len = word.encode_utf16().count() as isize;
     // SAFETY: NSString is toll-free bridged to CFString; the result follows
     // the Create rule (Retained::from_raw takes ownership).
-    let result = unsafe { DCSCopyTextDefinition(std::ptr::null(), Retained::as_ptr(&ns).cast(), CFRange { location: 0, length: len }) };
+    let result = unsafe {
+        DCSCopyTextDefinition(std::ptr::null(), Retained::as_ptr(&ns).cast(), CFRange { location: 0, length: len })
+    };
     let text: Retained<NSString> = unsafe { Retained::from_raw(result.cast())? };
     Some(text.to_string())
 }

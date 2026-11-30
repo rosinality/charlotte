@@ -6,9 +6,13 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let trust = if a[2] == "-" {
         #[cfg(debug_assertions)]
-        { Trust::same_user_for_development() }
+        {
+            Trust::same_user_for_development()
+        }
         #[cfg(not(debug_assertions))]
-        { panic!("release builds check signatures") }
+        {
+            panic!("release builds check signatures")
+        }
     } else {
         Trust::same_team(&a[2])
     };

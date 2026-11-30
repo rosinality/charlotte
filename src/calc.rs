@@ -360,7 +360,11 @@ fn plain_sig(v: f64, sig: usize) -> String {
     let digits = (sig as i32 - (v.abs().log10().floor() as i32 + 1)).clamp(0, 15) as usize;
     let s = format!("{v:.digits$}");
     let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
-    if s == "-0" { "0".into() } else { s }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s
+    }
 }
 
 #[cfg(test)]

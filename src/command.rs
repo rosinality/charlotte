@@ -24,7 +24,22 @@ use std::sync::Arc;
 
 actions!(
     charlotte_command,
-    [Run, CopyResult, ReplaceSelection, Back, Mode1, Mode2, Mode3, Mode4, Mode5, PickModel, ModelPrev, ModelNext, ModelChoose, ModelClose]
+    [
+        Run,
+        CopyResult,
+        ReplaceSelection,
+        Back,
+        Mode1,
+        Mode2,
+        Mode3,
+        Mode4,
+        Mode5,
+        PickModel,
+        ModelPrev,
+        ModelNext,
+        ModelChoose,
+        ModelClose
+    ]
 );
 
 const CONTEXT: &str = "Command";
@@ -109,9 +124,8 @@ impl CommandView {
         cx: &mut Context<Self>,
     ) -> Self {
         let config = cx.global::<ConfigStore>().0.clone();
-        let source = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(2, 6).placeholder("Type or paste text, then ⌘↩")
-        });
+        let source =
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 6).placeholder("Type or paste text, then ⌘↩"));
         let has_text = text.as_ref().is_some_and(|t| !t.trim().is_empty());
         if let Some(text) = text.as_ref() {
             source.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
@@ -461,7 +475,14 @@ impl CommandView {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .shadow_lg()
-                .child(div().px_2().py_1().text_size(px(11.)).text_color(theme.muted_foreground).child("Model for this mode"))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_foreground)
+                        .child("Model for this mode"),
+                )
                 .children(models.into_iter().enumerate().map(|(i, model)| {
                     let chosen = model.clone();
                     div()
@@ -501,7 +522,10 @@ fn diff_text(segments: &[diff::Segment]) -> StyledText {
                 HighlightStyle {
                     color: Some(hsla(0.0, 0.65, 0.55, 1.0)),
                     background_color: Some(hsla(0.0, 0.7, 0.5, 0.12)),
-                    strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(hsla(0.0, 0.65, 0.55, 0.8)) }),
+                    strikethrough: Some(StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(hsla(0.0, 0.65, 0.55, 0.8)),
+                    }),
                     ..Default::default()
                 },
             )),

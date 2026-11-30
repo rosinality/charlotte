@@ -18,8 +18,8 @@ mod clipboard;
 mod command;
 mod config;
 mod currency;
-mod diff;
 mod dictionary;
+mod diff;
 mod files;
 mod history;
 mod history_window;
@@ -27,8 +27,8 @@ mod hotkeys;
 mod icons;
 mod live;
 mod llm;
-mod login;
 mod log;
+mod login;
 mod matcher;
 mod panel;
 mod provider_check;
@@ -187,7 +187,8 @@ fn main() {
         if !trusted && is_bundled() {
             selection::request_access();
         }
-        let mut models: Vec<String> = config.modes.iter().map(|m| m.model.clone()).filter(|m| m != "test-echo").collect();
+        let mut models: Vec<String> =
+            config.modes.iter().map(|m| m.model.clone()).filter(|m| m != "test-echo").collect();
         models.sort();
         llm::prefetch_keys(models);
 
@@ -207,13 +208,8 @@ fn main() {
                     _ if wants && trusted => capture_selection(cx).await,
                     _ => None,
                 };
-                let opened = Opened {
-                    at: press.at,
-                    frontmost: press.frontmost,
-                    intent: press.intent,
-                    selection,
-                    trusted,
-                };
+                let opened =
+                    Opened { at: press.at, frontmost: press.frontmost, intent: press.intent, selection, trusted };
                 let _ = cx.update(|cx| panel::toggle(opened, cx));
             }
         })
@@ -225,7 +221,10 @@ fn main() {
             if arg == "--show" {
                 let _ = tx.unbounded_send(press(Intent::Search));
             } else if arg == "--show=settings" {
-                settings_window::open(std::env::var("CHARLOTTE_SETTINGS_PAGE").ok().and_then(|p| p.parse().ok()).unwrap_or(0), cx);
+                settings_window::open(
+                    std::env::var("CHARLOTTE_SETTINGS_PAGE").ok().and_then(|p| p.parse().ok()).unwrap_or(0),
+                    cx,
+                );
             } else if arg == "--show=history" {
                 history_window::open(cx);
             } else if arg == "--show=clipboard" {
@@ -244,7 +243,8 @@ fn main() {
                 for _ in 0..rounds {
                     cx.background_executor().timer(Duration::from_millis(500)).await;
                     let _ = tx.unbounded_send(press(Intent::Search));
-                    let hold = std::env::var("CHARLOTTE_BENCH_HOLD_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(500);
+                    let hold =
+                        std::env::var("CHARLOTTE_BENCH_HOLD_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(500);
                     cx.background_executor().timer(Duration::from_millis(hold)).await;
                     let _ = tx.unbounded_send(press(Intent::Search));
                     cx.background_executor().timer(Duration::from_millis(400)).await;

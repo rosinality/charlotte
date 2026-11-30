@@ -43,8 +43,10 @@ socket, the protocol and the signature checks. An app implements one trait.
    - When it ends, successfully or not, call `Server::notify(status)` even if
      the status didn't change. Charlotte keeps its panel up until then, for up
      to a minute, and searches again.
-7. **Push every status change** (it locked on idle or sleep, it signed out).
-   Charlotte drops your rows at once.
+7. **Push every settled status change**: ready, locked or signed out (it
+   locked on idle or sleep, it signed out). Charlotte drops your rows at once.
+   Don't push `busy`: Charlotte takes any push after a `refresh` as "the
+   unlock ended". While busy, answer searches with a row that says so.
 8. **Your rows are your data.** Charlotte never logs them, never counts them
    for ranking, never saves them to history and drops them when the panel
    closes. Do the same on your side: log no names or queries.
@@ -121,7 +123,8 @@ same `id`. The crate types are `Request`, `Reply`, `Row`, `Action`, `Status` and
 | `{"id":3,"type":"run","row":"…","action":"password"}` | `{"type":"done","id":3,"then":"close"}` or `{"type":"error","id":3,"message":"…"}` |
 | (anytime, no id) | `{"type":"status","status":"locked"}` |
 
-- **`status`:** `ready`, `locked`, `signed_out` or `busy`.
+- **`status`:** `ready`, `locked`, `signed_out` or `busy` (`busy` only in
+  `hello`, never pushed).
 - **A row:**
 
   ```json
@@ -185,6 +188,9 @@ fn start() -> std::io::Result<Server> {
   is listening. It removes a stale socket left by a crash.
 - **Shutting down:** dropping the `Server` removes the socket but keeps the
   manifest.
+- **Formatting:** `cargo fmt --all` also formats path dependencies, this crate
+  included. charlotte has its own `rustfmt.toml`, so that is a no-op, but
+  prefer `cargo fmt -p <your crates>`.
 
 ## Testing
 

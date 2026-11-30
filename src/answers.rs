@@ -52,9 +52,11 @@ impl Source for Answers {
             }
         }
         // The first quicklink (Google by default) is the fallback search.
-        let fallback = self.quicklinks.first().map(|l| (l.title.clone(), l.url.clone())).unwrap_or_else(|| {
-            ("Google".into(), "https://www.google.com/search?q={query}".into())
-        });
+        let fallback = self
+            .quicklinks
+            .first()
+            .map(|l| (l.title.clone(), l.url.clone()))
+            .unwrap_or_else(|| ("Google".into(), "https://www.google.com/search?q={query}".into()));
         items.push(item(
             format!("Search {} for “{q}”", fallback.0),
             "Web".into(),
@@ -86,7 +88,10 @@ mod tests {
     fn keyword_shortcut() {
         let items = answers().query("yt lo fi beats");
         assert_eq!(items[0].title, "YouTube: lo fi beats");
-        assert_eq!(items[0].action, Action::OpenUrl("https://www.youtube.com/results?search_query=lo%20fi%20beats".into()));
+        assert_eq!(
+            items[0].action,
+            Action::OpenUrl("https://www.youtube.com/results?search_query=lo%20fi%20beats".into())
+        );
         // A keyword alone is just a search.
         assert_eq!(answers().query("yt").len(), 1);
     }
@@ -94,6 +99,9 @@ mod tests {
     #[test]
     fn fallback_encodes() {
         let items = answers().query("한국 a&b");
-        assert_eq!(items[0].action, Action::OpenUrl("https://www.google.com/search?q=%ED%95%9C%EA%B5%AD%20a%26b".into()));
+        assert_eq!(
+            items[0].action,
+            Action::OpenUrl("https://www.google.com/search?q=%ED%95%9C%EA%B5%AD%20a%26b".into())
+        );
     }
 }

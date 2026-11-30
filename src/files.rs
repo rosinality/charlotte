@@ -315,7 +315,10 @@ mod tests {
             last_used: used,
             modified: None,
         };
-        let items = rank(vec![hit("report old.txt", Some(now - 200 * 86_400)), hit("report new.txt", Some(now - 3600))], "report");
+        let items = rank(
+            vec![hit("report old.txt", Some(now - 200 * 86_400)), hit("report new.txt", Some(now - 3600))],
+            "report",
+        );
         assert_eq!(items[0].title, "report new.txt");
         assert_eq!(items[0].subtitle, "/Users/x");
     }

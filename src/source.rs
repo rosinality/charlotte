@@ -16,7 +16,10 @@ pub enum Action {
     /// A mode on the selection (from the selection actions list).
     ModeOnSelection(String),
     /// A saved result: its mode on its text, which shows the saved result.
-    Saved { mode: String, input: String },
+    Saved {
+        mode: String,
+        input: String,
+    },
     /// Open a URL (web search, a link).
     OpenUrl(String),
     /// "light", "dark" or "system", saved to config.toml.

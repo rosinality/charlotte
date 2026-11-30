@@ -180,10 +180,7 @@ impl Source for Apps {
         self.apps
             .iter()
             .filter_map(|app| {
-                let score = std::iter::once(&app.name)
-                    .chain(app.aliases.iter())
-                    .filter_map(|n| q.score(n))
-                    .max()?;
+                let score = std::iter::once(&app.name).chain(app.aliases.iter()).filter_map(|n| q.score(n)).max()?;
                 Some(Item { score, ..app.item() })
             })
             .collect()
@@ -219,10 +216,20 @@ mod tests {
     #[test]
     fn found_by_file_name_and_shown_first() {
         let apps = Apps::scan();
-        let hits = crate::source::search(&[std::sync::Arc::new(apps) as std::sync::Arc<dyn Source>], "safari", 5, &Default::default());
+        let hits = crate::source::search(
+            &[std::sync::Arc::new(apps) as std::sync::Arc<dyn Source>],
+            "safari",
+            5,
+            &Default::default(),
+        );
         assert!(hits[0].subtitle.ends_with("Safari.app"), "{:?}", hits[0]);
         let apps = Apps::scan();
-        let hits = crate::source::search(&[std::sync::Arc::new(apps) as std::sync::Arc<dyn Source>], "calculator", 5, &Default::default());
+        let hits = crate::source::search(
+            &[std::sync::Arc::new(apps) as std::sync::Arc<dyn Source>],
+            "calculator",
+            5,
+            &Default::default(),
+        );
         assert!(hits[0].subtitle.ends_with("Calculator.app"), "{:?}", hits[0]);
     }
 
