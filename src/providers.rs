@@ -300,7 +300,7 @@ impl Source for Commands {
         all()
             .into_iter()
             .filter_map(|p| {
-                let title = format!("Search {}", p.manifest.title);
+                let title = p.manifest.command_title.clone().unwrap_or_else(|| format!("Search {}", p.manifest.title));
                 let score = [title.as_str(), p.manifest.title.as_str(), p.keyword.as_str()]
                     .into_iter()
                     .filter_map(|n| q.score(n))

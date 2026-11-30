@@ -99,6 +99,10 @@ check, the manifest included. So:
 }
 ```
 
+`command_title` (optional) is the panel row that offers your keyword when the
+user types it or your title. The default is "Search <title>"; a chat app might
+say "Talk to 하루".
+
 - **`name`**: lowercase letters, digits and `-`. It is also the file name.
 - **`socket`**: an absolute path under 104 bytes. Put it in your own folder
   (`charlotte_provider::default_socket("lisette")`). `Server::start` makes the
@@ -108,7 +112,9 @@ check, the manifest included. So:
 - **Starting the app:** when Charlotte can't connect, it runs
   `open -g -b <bundle_id>` once per panel session. It then waits up to 6 s for
   the socket. Keep the manifest installed while the integration is on, even
-  when your app isn't running.
+  when your app isn't running. Launch Services picks among every bundle with
+  that id, the copy in your build folder included. Keep one installed copy,
+  or delete the build-folder bundle after installing.
 
 ## The protocol
 
@@ -190,7 +196,11 @@ fn start() -> std::io::Result<Server> {
   manifest.
 - **Formatting:** `cargo fmt --all` also formats path dependencies, this crate
   included. charlotte has its own `rustfmt.toml`, so that is a no-op, but
-  prefer `cargo fmt -p <your crates>`.
+  prefer `cargo fmt -p <your crates>`. If your repository isn't already
+  formatted with rustfmt, don't run `cargo fmt` at all: it reformats
+  everything. Run `rustfmt` on your new files only.
+- **Row ids** may carry data, such as the message a "Say" row sends. They are
+  at most 16 KB (`MAX_ROW_ID`); Charlotte drops a row with a longer one.
 
 ## Testing
 

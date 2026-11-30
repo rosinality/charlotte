@@ -26,6 +26,10 @@ pub struct Manifest {
     /// Typed before the query to search this provider ("pw github"). The
     /// user may change it in Charlotte.
     pub keyword: String,
+    /// The panel row that offers the keyword, when "Search <title>" doesn't
+    /// fit ("Talk to 하루").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_title: Option<String>,
 }
 
 /// Where manifests live (`$HOME` is honoured, for tests).
@@ -53,6 +57,7 @@ impl Manifest {
             bundle_id: bundle_id.into(),
             socket,
             keyword: keyword.into(),
+            command_title: None,
         }
     }
 

@@ -13,6 +13,9 @@ pub const VERSION: u32 = 1;
 /// The longest line either side accepts (a guard against a broken peer).
 pub const MAX_LINE: usize = 1 << 20;
 
+/// The longest row id (it may carry text, such as a message to send).
+pub const MAX_ROW_ID: usize = 16 * 1024;
+
 /// Charlotte to the provider.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -134,6 +137,9 @@ impl Row {
     pub fn problem(&self) -> Option<String> {
         if self.id.is_empty() {
             return Some("a row has an empty id".into());
+        }
+        if self.id.len() > MAX_ROW_ID {
+            return Some(format!("a row id is {} bytes; at most {MAX_ROW_ID}", self.id.len()));
         }
         if self.title.trim().is_empty() {
             return Some(format!("row {:?} has no title", self.id));
