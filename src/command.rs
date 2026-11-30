@@ -157,7 +157,7 @@ impl CommandView {
             return;
         }
         if !force {
-            let saved = cx.global::<HistoryStore>().0.latest(&self.mode().id, &text).cloned();
+            let saved = cx.global::<HistoryStore>().0.latest(&self.mode().id, &text);
             if let Some(entry) = saved {
                 self.cancel();
                 log!("restored {} result from {}", entry.mode, entry.date);

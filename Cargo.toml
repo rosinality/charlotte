@@ -28,8 +28,8 @@ raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray", "NSDictionary", "NSValue", "NSData"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray", "NSDictionary", "NSValue", "NSData", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext"] }
 # API keys in the Keychain (charlotte's own items; outil's are copied over once).
 security-framework = "3"
 

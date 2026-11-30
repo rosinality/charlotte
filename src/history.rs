@@ -4,8 +4,11 @@
 //! has a saved result in the same mode shows that result instead of asking
 //! the model again; ⌘↩ asks anyway.
 
+use crate::matcher::nfc;
+use crate::source::{Action, Icon, Item, Source};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -23,7 +26,8 @@ pub struct Entry {
 
 pub struct History {
     path: PathBuf,
-    entries: Vec<Entry>,
+    /// Shared with the search source (src/history.rs `Saved`).
+    entries: Arc<RwLock<Vec<Entry>>>,
 }
 
 fn outil_path() -> PathBuf {
@@ -51,25 +55,30 @@ impl History {
             None => match import.as_ref().and_then(read) {
                 Some(entries) => {
                     crate::log!("imported {} results from outil's history", entries.len());
-                    let history = Self { path: path.clone(), entries };
+                    let history = Self { path: path.clone(), entries: Arc::new(RwLock::new(entries)) };
                     history.save();
                     return history;
                 }
                 None => vec![],
             },
         };
-        Self { path, entries }
+        Self { path, entries: Arc::new(RwLock::new(entries)) }
+    }
+
+    pub fn shared(&self) -> Arc<RwLock<Vec<Entry>>> {
+        self.entries.clone()
     }
 
     /// The newest saved result for this text in this mode, ignoring
     /// surrounding whitespace.
-    pub fn latest(&self, mode: &str, input: &str) -> Option<&Entry> {
+    pub fn latest(&self, mode: &str, input: &str) -> Option<Entry> {
         let input = input.trim();
-        self.entries.iter().find(|e| e.mode == mode && e.input.trim() == input)
+        self.entries.read().ok()?.iter().find(|e| e.mode == mode && e.input.trim() == input).cloned()
     }
 
     pub fn add(&mut self, mode: &str, model: &str, input: &str, output: &str, notes: Option<&str>) {
-        self.entries.insert(
+        let Ok(mut entries) = self.entries.write() else { return };
+        entries.insert(
             0,
             Entry {
                 id: uuid::Uuid::new_v4().to_string().to_uppercase(),
@@ -81,6 +90,7 @@ impl History {
                 notes: notes.map(str::to_string),
             },
         );
+        drop(entries);
         self.save();
     }
 
@@ -89,7 +99,8 @@ impl History {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = self.path.with_extension("json.tmp");
-        match serde_json::to_vec_pretty(&self.entries) {
+        let Ok(entries) = self.entries.read() else { return };
+        match serde_json::to_vec_pretty(&*entries) {
             Ok(bytes) => {
                 if std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &self.path)).is_err() {
                     crate::log!("could not save history to {}", self.path.display());
@@ -118,6 +129,69 @@ fn now_iso8601() -> String {
     )
 }
 
+/// Saved results as a search source: entries whose text or result contains
+/// the query, newest first, listed below apps and commands.
+pub struct Saved {
+    entries: Arc<RwLock<Vec<Entry>>>,
+    /// Mode id -> (title, icon).
+    modes: Vec<(String, String, String)>,
+}
+
+const SAVED_MAX: usize = 5;
+const SAVED_MIN_CHARS: usize = 2;
+
+impl Saved {
+    pub fn new(entries: Arc<RwLock<Vec<Entry>>>, config: &crate::config::Config) -> Self {
+        let modes = config.modes.iter().map(|m| (m.id.clone(), m.title.clone(), m.icon_name().to_string())).collect();
+        Self { entries, modes }
+    }
+}
+
+fn first_line(s: &str, max: usize) -> String {
+    let line = s.trim().lines().next().unwrap_or("").trim();
+    if line.chars().count() > max {
+        format!("{}…", line.chars().take(max).collect::<String>())
+    } else if s.trim().lines().nth(1).is_some() {
+        format!("{line} …")
+    } else {
+        line.to_string()
+    }
+}
+
+impl Source for Saved {
+    fn query(&self, query: &str) -> Vec<Item> {
+        let needle = nfc(query.trim()).to_lowercase();
+        if needle.chars().count() < SAVED_MIN_CHARS {
+            return vec![];
+        }
+        let Ok(entries) = self.entries.read() else { return vec![] };
+        entries
+            .iter()
+            .filter(|e| {
+                nfc(&e.input).to_lowercase().contains(&needle) || nfc(&e.output).to_lowercase().contains(&needle)
+            })
+            .take(SAVED_MAX)
+            .enumerate()
+            .map(|(i, e)| {
+                let (title, icon) = self
+                    .modes
+                    .iter()
+                    .find(|(id, ..)| *id == e.mode)
+                    .map(|(_, t, icon)| (t.clone(), icon.clone()))
+                    .unwrap_or_else(|| (e.mode.clone(), "file-clock".into()));
+                Item {
+                    title: first_line(&e.output, 80),
+                    subtitle: format!("{title} · {}", first_line(&e.input, 60)),
+                    // Below apps and commands, newest first.
+                    score: (SAVED_MAX - i) as u32,
+                    action: Action::Saved { mode: e.mode.clone(), input: e.input.clone() },
+                    icon: Some(Icon::Symbol(icon)),
+                }
+            })
+            .collect()
+    }
+}
+
 /// "2026-11-30 10:02 UTC", for "saved result from …".
 pub fn label(iso: &str) -> String {
     iso.get(..16).map(|s| format!("{} UTC", s.replace('T', " "))).unwrap_or_else(|| iso.to_string())
@@ -144,8 +218,29 @@ mod tests {
         h.add("translate", "m2", "hello", "안녕하세요", None);
         let again = History::load_from(dir.join("history.json"), None);
         assert_eq!(again.latest("translate", "hello").unwrap().output, "안녕하세요");
-        assert!(again.entries[0].date.ends_with('Z') && again.entries[0].date.len() == 20);
+        let date = again.entries.read().unwrap()[0].date.clone();
+        assert!(date.ends_with('Z') && date.len() == 20);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_results_are_searchable() {
+        let entry = |input: &str, output: &str| Entry {
+            id: "x".into(),
+            date: "2026-11-30T00:00:00Z".into(),
+            mode: "translate".into(),
+            model: "m".into(),
+            input: input.into(),
+            output: output.into(),
+            notes: None,
+        };
+        let entries = Arc::new(RwLock::new(vec![entry("Good morning", "좋은 아침"), entry("Bye", "안녕")]));
+        let saved = Saved::new(entries, &crate::config::Config::default());
+        let hits = saved.query("아침");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "좋은 아침");
+        assert_eq!(hits[0].subtitle, "Translate · Good morning");
+        assert!(saved.query("morn").len() == 1 && saved.query("x").is_empty());
     }
 
     /// outil's real history file, if this machine has one (read-only).

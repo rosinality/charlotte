@@ -16,12 +16,15 @@ mod command;
 mod config;
 mod diff;
 mod history;
+mod icons;
 mod llm;
+mod login;
 mod log;
 mod matcher;
 mod panel;
 mod selection;
 mod source;
+mod usage;
 
 use futures::StreamExt as _;
 use gpui::*;
@@ -48,12 +51,17 @@ fn main() {
         panel::bind_keys(cx);
         command::bind_keys(cx);
         cx.set_global(command::ConfigStore(config.clone()));
-        cx.set_global(command::HistoryStore(history::History::load()));
+        let history = history::History::load();
+        let saved = history::Saved::new(history.shared(), &config);
+        cx.set_global(command::HistoryStore(history));
+        cx.set_global(panel::UsageStore(usage::Usage::load()));
 
         let t = Instant::now();
         let apps = apps::Apps::scan();
         log!("indexed {} apps in {} ms", apps.all().len(), t.elapsed().as_millis());
-        let sources: Vec<Box<dyn source::Source>> = vec![Box::new(apps), Box::new(source::Commands::new(&config))];
+        icons::prefetch(apps.all().iter().map(|a| a.path.clone()).collect());
+        let sources: Vec<Box<dyn source::Source>> =
+            vec![Box::new(apps), Box::new(source::Commands::new(&config)), Box::new(saved)];
         cx.set_global(panel::Sources(Arc::new(sources)));
         let trusted = selection::is_trusted();
         log!("accessibility trusted: {trusted}");
@@ -69,6 +77,9 @@ fn main() {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Press>();
         let main_key = std::env::var("CHARLOTTE_HOTKEY").unwrap_or_else(|_| config.hotkey.clone());
         let mut keys = vec![(main_key, Intent::Search)];
+        if let Some(key) = &config.actions_hotkey {
+            keys.push((key.clone(), Intent::Actions));
+        }
         for mode in &config.modes {
             if let Some(key) = &mode.hotkey {
                 keys.push((key.clone(), Intent::Mode(mode.id.clone())));
@@ -85,12 +96,11 @@ fn main() {
                 // Read the selection while its app is still frontmost; not
                 // when the panel is open (it would read charlotte's own).
                 let trusted = selection::is_trusted();
-                let selection = match (&press.intent, open, trusted) {
+                let wants = press.intent.wants_selection() && !open;
+                let selection = match std::env::var("CHARLOTTE_TEXT") {
                     // Smoke tests: a stand-in selection.
-                    (Intent::Mode(_), false, _) if std::env::var_os("CHARLOTTE_TEXT").is_some() => {
-                        std::env::var("CHARLOTTE_TEXT").ok()
-                    }
-                    (Intent::Mode(_), false, true) => capture_selection(cx).await,
+                    Ok(text) if wants => Some(text),
+                    _ if wants && trusted => capture_selection(cx).await,
                     _ => None,
                 };
                 let opened = Opened {
@@ -110,6 +120,8 @@ fn main() {
         for arg in std::env::args() {
             if arg == "--show" {
                 let _ = tx.unbounded_send(press(Intent::Search));
+            } else if arg == "--show=actions" {
+                let _ = tx.unbounded_send(press(Intent::Actions));
             } else if let Some(id) = arg.strip_prefix("--show=") {
                 let _ = tx.unbounded_send(press(Intent::Mode(id.to_string())));
             }

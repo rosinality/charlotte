@@ -16,10 +16,12 @@ Quit outil first: charlotte takes over its hotkeys.
 | **⌘⇧Space** | search apps and commands |
 | **⌥Space** | Translate the selection |
 | **⌥⇧Space** | check the selection's grammar |
+| **⌃⌥A** | selection actions: what can be done with the selected text (its modes, Open Link, Search the Web) |
 
 Pressing the same hotkey again closes the panel. A mode's hotkey while the panel is open switches to that mode.
 
-**Search:** type to filter apps and commands. You can type English, the Korean display name, or Spotlight's alternate names ("browser", 사파리). ↑ ↓ (or ⌃P ⌃N) choose, ↩ runs, and Esc or a click elsewhere closes. Choosing "Translate" or "Grammar" opens that mode with an empty field to type or paste into. To quit, search for "Quit Charlotte".
+**Search:** type to filter apps, commands and saved results. With an empty field, it lists what you use most;
+matches you open often and recently rank higher. You can type English, the Korean display name, or Spotlight's alternate names ("browser", 사파리). ↑ ↓ (or ⌃P ⌃N) choose, ↩ runs, and Esc or a click elsewhere closes. Choosing "Translate" or "Grammar" opens that mode with an empty field to type or paste into. To quit, search for "Quit Charlotte".
 
 **Modes** (outil's Translate and Grammar):
 
@@ -35,6 +37,9 @@ Grammar results show as a word diff. Finished results are saved to
 `~/Library/Application Support/charlotte/history.json`; outil's history is imported on first run. Selecting
 text that already has a saved result in that mode shows the saved result.
 
+**Commands** in search: the modes, Use Dark / Light Appearance, Follow System Appearance (saved to config.toml), Open
+Charlotte at Login (a LaunchAgent; only when running as Charlotte.app), and Quit Charlotte.
+
 ## Setup
 
 - **Accessibility:** on first launch, allow Charlotte under System Settings › Privacy & Security ›
@@ -45,7 +50,8 @@ text that already has a saved result in that mode shows the saved result.
 - **Config:** `~/Library/Application Support/charlotte/config.toml` is written on first run, starting from outil's
   models and languages. It holds the hotkeys, languages, history on/off, and the modes. Each mode has an id, a title, a
   hotkey, a model (`claude-…` or `gemini-…`), an effort level, a task verb, a `diff` flag and instructions with
-  `{language}`/`{fallback}`. A new mode added there shows up in search and gets ⌘N.
+  `{language}`/`{fallback}`, plus an optional Lucide `icon` name. A new mode added there shows up in search and gets ⌘N.
+  Other settings: `actions_hotkey`, `appearance` (`"system"`, `"light"` or `"dark"`), `opacity` (0.5–1.0) and `blur`.
 
 ## How it works
 
@@ -63,6 +69,10 @@ text that already has a saved result in that mode shows the saved result.
   streamed over raw HTTP (Claude Messages API with `effort` and the refusal fallback; Gemini SSE) on a worker thread.
 - **Selection** (`src/selection.rs`): read at hotkey time, before charlotte activates. It tries Accessibility first,
   then ⌘C with the clipboard restored. Replace pastes with ⌘V into the previous app and restores the clipboard.
+- **Ranking** (`src/usage.rs`): each use counts half after two weeks, and the bonus levels off at 150 (a prefix match
+  is worth 200). Kept in `usage.json`.
+- **Icons** (`src/icons.rs`): Finder's icons are drawn to 128 px PNGs on a worker thread at launch and cached in
+  `~/Library/Caches/charlotte/icons`.
 - **Matching** (`src/matcher.rs`): nucleo fuzzy score plus a bonus when the query starts the
   name or one of its words; everything NFC.
 

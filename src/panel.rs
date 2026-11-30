@@ -10,11 +10,16 @@
 //! another app leaves focus there.
 //!
 //! Search keys: type to filter, ↑ ↓ (or ⌃P ⌃N) to choose, ↩ to run, Esc to
-//! close. Clicking elsewhere closes it too.
+//! close. Clicking elsewhere closes it too. An empty search lists what you
+//! use most.
+//!
+//! The selection actions hotkey opens the same list with what can be done
+//! to the selected text (its modes, a web search, opening a link).
 
 use crate::command::{CommandEvent, CommandView, ConfigStore};
 use crate::log;
-use crate::source::{self, Action, Item, Source};
+use crate::source::{self, Action, Icon, Item, Source};
+use crate::usage::Usage;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -55,7 +60,19 @@ pub enum Intent {
     Search,
     /// A mode, by id, on the selected text.
     Mode(String),
+    /// The list of what can be done with the selected text.
+    Actions,
 }
+
+impl Intent {
+    /// Whether this hotkey works on the selection (read before opening).
+    pub fn wants_selection(&self) -> bool {
+        matches!(self, Intent::Mode(_) | Intent::Actions)
+    }
+}
+
+pub struct UsageStore(pub Usage);
+impl Global for UsageStore {}
 
 /// What the hotkey saw before the panel opened.
 #[derive(Clone, Debug)]
@@ -215,6 +232,59 @@ fn open(opened: Opened, cx: &mut App) {
 }
 
 const CORNER_RADIUS: f32 = 12.;
+const ICON_SIZE: f32 = 28.;
+
+fn row_icon(icon: Option<&Icon>, muted: Hsla) -> AnyElement {
+    let slot = div().size(px(ICON_SIZE)).flex_none().flex().items_center().justify_center();
+    match icon {
+        Some(Icon::App(path)) => match crate::icons::get(path) {
+            Some(image) => slot.child(img(image).size(px(ICON_SIZE))).into_any_element(),
+            None => slot.into_any_element(),
+        },
+        Some(Icon::Symbol(name)) => slot
+            .child(
+                gpui_kit::component::Icon::default()
+                    .path(format!("icons/{name}.svg"))
+                    .w(px(18.))
+                    .h(px(18.))
+                    .text_color(muted),
+            )
+            .into_any_element(),
+        None => slot.into_any_element(),
+    }
+}
+
+/// What can be done with the selected text.
+fn selection_actions(config: &crate::config::Config, text: Option<&str>) -> Vec<Item> {
+    let item = |title: String, subtitle: String, icon: &str, action: Action| Item {
+        title,
+        subtitle,
+        score: 0,
+        action,
+        icon: Some(Icon::Symbol(icon.into())),
+    };
+    let mut items: Vec<Item> = config
+        .modes
+        .iter()
+        .map(|m| {
+            let subtitle = m.hotkey.as_ref().map(|k| format!("Charlotte · {k}")).unwrap_or_else(|| "Charlotte".into());
+            item(m.title.clone(), subtitle, m.icon_name(), Action::ModeOnSelection(m.id.clone()))
+        })
+        .collect();
+    if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
+        if let Some(url) = source::as_url(text) {
+            items.insert(0, item("Open Link".into(), url.clone(), "link", Action::OpenUrl(url)));
+        }
+        let query = source::url_encode(text.trim());
+        items.push(item(
+            "Search the Web".into(),
+            "Google".into(),
+            "globe",
+            Action::OpenUrl(format!("https://www.google.com/search?q={query}")),
+        ));
+    }
+    items
+}
 
 /// Clip the native window to rounded corners, blur included.
 fn round_corners(window: &Window) {
@@ -279,6 +349,8 @@ enum Screen {
 pub struct Panel {
     input: Entity<InputState>,
     sources: Arc<Vec<Box<dyn Source>>>,
+    /// Selection actions: the selected text and what can be done with it.
+    actions: Option<(Option<String>, Vec<Item>)>,
     items: Vec<Item>,
     selected: usize,
     query: String,
@@ -287,13 +359,18 @@ pub struct Panel {
     opened: Opened,
     first_frame: bool,
     was_active: bool,
-    rows_logged: bool,
+    /// The rows the list last drew (logged when it changes).
+    rows_logged: Option<std::ops::Range<usize>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Panel {
     fn new(sources: Arc<Vec<Box<dyn Source>>>, opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search apps and commands"));
+        let placeholder = match opened.intent {
+            Intent::Actions => "Do what with the selection?",
+            _ => "Search apps, commands and saved results",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscriptions = vec![
             // Enter (the field emits it; it also finishes a Hangul syllable
             // being composed first).
@@ -329,6 +406,10 @@ impl Panel {
         let mut this = Self {
             input,
             sources,
+            actions: (opened.intent == Intent::Actions).then(|| {
+                let config = cx.global::<ConfigStore>().0.clone();
+                (opened.selection.clone(), selection_actions(&config, opened.selection.as_deref()))
+            }),
             items: vec![],
             selected: 0,
             query: String::new(),
@@ -337,12 +418,13 @@ impl Panel {
             opened: opened.clone(),
             first_frame: false,
             was_active: false,
-            rows_logged: false,
+            rows_logged: None,
             _subscriptions: subscriptions,
         };
         match &opened.intent {
             Intent::Mode(id) => this.show_mode(id, opened.selection.clone(), true, window, cx),
-            Intent::Search => {
+            Intent::Search | Intent::Actions => {
+                this.refilter(cx);
                 this.input.update(cx, |input, cx| {
                     // Smoke tests: start with a query (the observer above filters it).
                     if let Ok(query) = std::env::var("CHARLOTTE_QUERY") {
@@ -357,6 +439,7 @@ impl Panel {
 
     fn intent(&self, cx: &App) -> Intent {
         match &self.screen {
+            Screen::Search if self.actions.is_some() => Intent::Actions,
             Screen::Search => Intent::Search,
             Screen::Command(view, _) => Intent::Mode(view.read(cx).mode_id().to_string()),
         }
@@ -407,9 +490,18 @@ impl Panel {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let t = Instant::now();
-        self.items = source::search(&self.sources, &self.query, MAX_RESULTS);
+        self.items = match &self.actions {
+            Some((_, actions)) => {
+                let mut q = crate::matcher::Query::new(&self.query);
+                if q.is_empty() {
+                    actions.clone()
+                } else {
+                    actions.iter().filter(|item| q.score(&item.title).is_some()).cloned().collect()
+                }
+            }
+            None => source::search(&self.sources, &self.query, MAX_RESULTS, &cx.global::<UsageStore>().0),
+        };
         self.selected = 0;
-        self.rows_logged = false;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         log!("filter {:?}: {} items in {} us", self.query, self.items.len(), t.elapsed().as_micros());
         cx.notify();
@@ -449,9 +541,32 @@ impl Panel {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(self.selected).cloned() else { return };
         log!("run {:?} ({:?})", item.title, item.action);
+        if let Some(key) = item.action.usage_key() {
+            cx.global_mut::<UsageStore>().0.record(&key);
+        }
         match &item.action {
             Action::Mode(id) => self.show_mode(id, None, false, window, cx),
+            Action::ModeOnSelection(id) => {
+                let subject = self.actions.as_ref().and_then(|(s, _)| s.clone());
+                self.show_mode(id, subject, true, window, cx);
+            }
+            Action::Saved { mode, input } => self.show_mode(mode, Some(input.clone()), false, window, cx),
             Action::Quit => cx.quit(),
+            Action::SetAppearance(value) => {
+                let mut config = (*cx.global::<ConfigStore>().0).clone();
+                config.appearance = value.clone();
+                cx.set_global(ConfigStore(Arc::new(config)));
+                crate::config::save_setting("appearance", &format!("{value:?}"));
+                apply_appearance(window, cx);
+                cx.notify();
+            }
+            Action::SetLogin(_) => {
+                if let Err(e) = source::run(&item.action) {
+                    log!("open at login: {e}");
+                }
+                // The command's title flips.
+                self.refilter(cx);
+            }
             action => {
                 // The launched app takes focus itself.
                 self.dismiss(false, window, cx);
@@ -472,21 +587,30 @@ impl Panel {
             .w_full()
             .px_3()
             .flex()
-            .flex_col()
-            .justify_center()
             .rounded_md()
             .when(selected, |d| d.bg(theme.list_active))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected = ix;
                 this.confirm(window, cx);
             }))
-            .child(div().text_size(px(14.)).text_color(theme.foreground).child(item.title.clone()))
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(row_icon(item.icon.as_ref(), theme.muted_foreground))
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(item.subtitle.clone()),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(14.)).text_color(theme.foreground).truncate().child(item.title.clone()))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(item.subtitle.clone()),
+                    ),
             )
             .into_any_element()
     }
@@ -495,6 +619,11 @@ impl Panel {
         let theme = cx.theme();
         let count = self.items.len();
         let status = (!self.query.trim().is_empty() && count == 0).then_some("Nothing found");
+        // Selection actions: what they work on.
+        let subject = self.actions.as_ref().map(|(text, _)| match text {
+            Some(text) => format!("“{}”", text.trim().chars().take(120).collect::<String>().replace('\n', " ")),
+            None => "No text selected".into(),
+        });
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_prev))
@@ -503,6 +632,17 @@ impl Panel {
             .size_full()
             .flex()
             .flex_col()
+            .when_some(subject, |d, subject| {
+                d.child(
+                    div()
+                        .px_4()
+                        .pt_3()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(subject),
+                )
+            })
             .child(
                 div()
                     .px_3()
@@ -524,8 +664,8 @@ impl Panel {
                                 "results",
                                 count,
                                 cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    if !this.rows_logged {
-                                        this.rows_logged = true;
+                                    if this.rows_logged != Some(range.clone()) {
+                                        this.rows_logged = Some(range.clone());
                                         log!("list draws rows {range:?} of {}", this.items.len());
                                     }
                                     range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
@@ -550,7 +690,7 @@ impl Render for Panel {
         let theme = cx.theme();
         let (bg, border, muted) = (theme.background.opacity(opacity), theme.border, theme.muted_foreground);
         // A mode opened by its hotkey without Accessibility can't see the selection.
-        let needs_access = matches!(self.opened.intent, Intent::Mode(_)) && !self.opened.trusted;
+        let needs_access = self.opened.intent.wants_selection() && !self.opened.trusted;
         let content = match &self.screen {
             Screen::Search => self.render_search(cx),
             Screen::Command(view, _) => view.clone().into_any_element(),

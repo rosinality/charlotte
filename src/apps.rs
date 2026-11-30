@@ -3,7 +3,7 @@
 //! Calculator when the system language is Korean).
 
 use crate::matcher::{nfc, Query};
-use crate::source::{Action, Item, Source};
+use crate::source::{Action, Icon, Item, Source};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,18 @@ pub struct App {
     pub name: String,
     /// Other names it can be found by (the file name when it differs).
     pub aliases: Vec<String>,
+}
+
+impl App {
+    fn item(&self) -> Item {
+        Item {
+            title: self.name.clone(),
+            subtitle: self.path.to_string_lossy().into_owned(),
+            score: 0,
+            action: Action::Open(self.path.clone()),
+            icon: Some(Icon::App(self.path.clone())),
+        }
+    }
 }
 
 pub struct Apps {
@@ -166,14 +178,14 @@ impl Source for Apps {
                     .chain(app.aliases.iter())
                     .filter_map(|n| q.score(n))
                     .max()?;
-                Some(Item {
-                    title: app.name.clone(),
-                    subtitle: app.path.to_string_lossy().into_owned(),
-                    score,
-                    action: Action::Open(app.path.clone()),
-                })
+                Some(Item { score, ..app.item() })
             })
             .collect()
+    }
+
+    fn item(&self, key: &str) -> Option<Item> {
+        let path = key.strip_prefix("open:")?;
+        self.apps.iter().find(|a| a.path.as_os_str() == path).map(App::item)
     }
 }
 
@@ -201,10 +213,10 @@ mod tests {
     #[test]
     fn found_by_file_name_and_shown_first() {
         let apps = Apps::scan();
-        let hits = crate::source::search(&[Box::new(apps) as Box<dyn Source>], "safari", 5);
+        let hits = crate::source::search(&[Box::new(apps) as Box<dyn Source>], "safari", 5, &Default::default());
         assert!(hits[0].subtitle.ends_with("Safari.app"), "{:?}", hits[0]);
         let apps = Apps::scan();
-        let hits = crate::source::search(&[Box::new(apps) as Box<dyn Source>], "calculator", 5);
+        let hits = crate::source::search(&[Box::new(apps) as Box<dyn Source>], "calculator", 5, &Default::default());
         assert!(hits[0].subtitle.ends_with("Calculator.app"), "{:?}", hits[0]);
     }
 
@@ -214,7 +226,7 @@ mod tests {
         // English name on any system, Korean via Spotlight's alternate names
         // on an English one or its display name on a Korean one.
         for (query, file) in [("계산기", "Calculator.app"), ("사파리", "Safari.app"), ("browser", "Safari.app")] {
-            let hits = crate::source::search(&sources, query, 3);
+            let hits = crate::source::search(&sources, query, 3, &Default::default());
             assert!(hits.first().is_some_and(|h| h.subtitle.ends_with(file)), "{query}: {hits:?}");
         }
     }

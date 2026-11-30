@@ -1,7 +1,8 @@
 //! What the panel lists. Each source answers a query with scored items; the
-//! panel merges them. Apps are the first source; outil's commands, lisette's
-//! vault and the others come in later behind the same trait.
+//! panel merges them, adds a bonus for what you use often and recently
+//! (src/usage.rs), and on an empty query shows the most used items.
 
+use crate::usage::Usage;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +13,35 @@ pub enum Action {
     Quit,
     /// Open a mode (Translate, Grammar, …) with an empty text field.
     Mode(String),
+    /// A mode on the selection (from the selection actions list).
+    ModeOnSelection(String),
+    /// A saved result: its mode on its text, which shows the saved result.
+    Saved { mode: String, input: String },
+    /// Open a URL (web search, a link).
+    OpenUrl(String),
+    /// "light", "dark" or "system", saved to config.toml.
+    SetAppearance(String),
+    /// Open Charlotte at login, or not.
+    SetLogin(bool),
+}
+
+impl Action {
+    /// What usage is counted under (None: not ranked by use).
+    pub fn usage_key(&self) -> Option<String> {
+        match self {
+            Action::Open(path) => Some(format!("open:{}", path.display())),
+            Action::Mode(id) => Some(format!("mode:{id}")),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Icon {
+    /// The app's own icon (src/icons.rs).
+    App(PathBuf),
+    /// A Lucide icon from gpui-kit's set, by name ("languages").
+    Symbol(String),
 }
 
 #[derive(Clone, Debug)]
@@ -20,65 +50,155 @@ pub struct Item {
     pub subtitle: String,
     pub score: u32,
     pub action: Action,
+    pub icon: Option<Icon>,
 }
 
 pub trait Source: Send + Sync {
     fn query(&self, query: &str) -> Vec<Item>;
+    /// The item counted under this usage key, for the empty-query list.
+    fn item(&self, _key: &str) -> Option<Item> {
+        None
+    }
 }
 
+const RECENT: usize = 8;
+
 /// Ask every source and keep the best `limit` items, best first. Ties keep
-/// the sources' own order.
-pub fn search(sources: &[Box<dyn Source>], query: &str, limit: usize) -> Vec<Item> {
+/// the sources' own order. An empty query lists the most used items.
+pub fn search(sources: &[Box<dyn Source>], query: &str, limit: usize, usage: &Usage) -> Vec<Item> {
+    if query.trim().is_empty() {
+        return usage.top(RECENT).iter().filter_map(|key| sources.iter().find_map(|s| s.item(key))).collect();
+    }
     let mut items: Vec<Item> = sources.iter().flat_map(|s| s.query(query)).collect();
+    for item in &mut items {
+        if let Some(key) = item.action.usage_key() {
+            item.score += usage.bonus(&key);
+        }
+    }
     items.sort_by(|a, b| b.score.cmp(&a.score));
     items.truncate(limit);
     items
 }
 
-/// Run an action that needs nothing from the app (Quit is the panel's).
+/// Run an action that needs nothing from the panel.
 pub fn run(action: &Action) -> std::io::Result<()> {
+    let open = |arg: &std::ffi::OsStr| -> std::io::Result<()> {
+        let mut child = std::process::Command::new("/usr/bin/open").arg(arg).spawn()?;
+        // Reap it, or every launch leaves a zombie behind in this long-lived app.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    };
     match action {
-        Action::Open(path) => {
-            let mut child = std::process::Command::new("/usr/bin/open").arg(path).spawn()?;
-            // Reap it, or every launch leaves a zombie behind in this long-lived app.
-            std::thread::spawn(move || child.wait());
-            Ok(())
-        }
-        Action::Quit | Action::Mode(_) => Ok(()),
+        Action::Open(path) => open(path.as_os_str()),
+        Action::OpenUrl(url) => open(std::ffi::OsStr::new(url)),
+        Action::SetLogin(on) => crate::login::set(*on),
+        _ => Ok(()),
     }
 }
 
-/// charlotte's own commands: its modes, and Quit.
+/// charlotte's own commands: its modes, appearance, login, Quit.
 pub struct Commands {
-    items: Vec<(String, String, Action)>,
+    modes: Vec<Item>,
 }
 
 impl Commands {
     pub fn new(config: &crate::config::Config) -> Self {
-        let mut items: Vec<(String, String, Action)> = config
+        let modes = config
             .modes
             .iter()
-            .map(|m| {
-                let subtitle = match &m.hotkey {
+            .map(|m| Item {
+                title: m.title.clone(),
+                subtitle: match &m.hotkey {
                     Some(key) => format!("Charlotte · {key}"),
                     None => "Charlotte".into(),
-                };
-                (m.title.clone(), subtitle, Action::Mode(m.id.clone()))
+                },
+                score: 0,
+                action: Action::Mode(m.id.clone()),
+                icon: Some(Icon::Symbol(m.icon_name().into())),
             })
             .collect();
-        items.push(("Quit Charlotte".into(), "Charlotte".into(), Action::Quit));
-        Self { items }
+        Self { modes }
+    }
+
+    fn all(&self) -> Vec<Item> {
+        let command = |title: &str, icon: &str, action: Action| Item {
+            title: title.into(),
+            subtitle: "Charlotte".into(),
+            score: 0,
+            action,
+            icon: Some(Icon::Symbol(icon.into())),
+        };
+        let mut items = self.modes.clone();
+        items.push(command("Use Dark Appearance", "moon", Action::SetAppearance("dark".into())));
+        items.push(command("Use Light Appearance", "sun", Action::SetAppearance("light".into())));
+        items.push(command("Follow System Appearance", "sun-moon", Action::SetAppearance("system".into())));
+        if crate::is_bundled() {
+            items.push(if crate::login::is_enabled() {
+                command("Don't Open Charlotte at Login", "log-out", Action::SetLogin(false))
+            } else {
+                command("Open Charlotte at Login", "log-in", Action::SetLogin(true))
+            });
+        }
+        items.push(command("Quit Charlotte", "power", Action::Quit));
+        items
     }
 }
 
 impl Source for Commands {
     fn query(&self, query: &str) -> Vec<Item> {
         let mut q = crate::matcher::Query::new(query);
-        self.items
-            .iter()
-            .filter_map(|(title, subtitle, action)| {
-                Some(Item { title: title.clone(), subtitle: subtitle.clone(), score: q.score(title)?, action: action.clone() })
+        self.all()
+            .into_iter()
+            .filter_map(|mut item| {
+                item.score = q.score(&item.title)?;
+                Some(item)
             })
             .collect()
+    }
+
+    fn item(&self, key: &str) -> Option<Item> {
+        self.modes.iter().find(|i| i.action.usage_key().as_deref() == Some(key)).cloned()
+    }
+}
+
+/// Percent-encode for a URL query value.
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// A URL in `text`, when the whole (trimmed) text is one.
+pub fn as_url(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.contains(char::is_whitespace) || t.is_empty() {
+        return None;
+    }
+    if t.starts_with("http://") || t.starts_with("https://") {
+        return Some(t.to_string());
+    }
+    // "example.com/path": a dot in the host part and no scheme.
+    let host = t.split('/').next()?;
+    let tld = host.rsplit('.').next()?;
+    (host.contains('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())).then(|| format!("https://{t}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        assert_eq!(as_url(" https://a.b/c "), Some("https://a.b/c".into()));
+        assert_eq!(as_url("example.com/x"), Some("https://example.com/x".into()));
+        assert_eq!(as_url("hello world"), None);
+        assert_eq!(as_url("v1.2"), None);
+        assert_eq!(url_encode("a b/한"), "a+b%2F%ED%95%9C");
     }
 }

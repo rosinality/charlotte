@@ -14,6 +14,8 @@ use std::path::PathBuf;
 pub struct Config {
     /// Opens the search panel.
     pub hotkey: String,
+    /// Opens the list of what can be done with the selected text.
+    pub actions_hotkey: Option<String>,
     /// Translation target; text already in it goes to `secondary_language`.
     pub primary_language: String,
     pub secondary_language: String,
@@ -44,9 +46,23 @@ pub struct Mode {
     /// Show the result as a word diff against the source.
     #[serde(default)]
     pub diff: bool,
+    /// A Lucide icon name from gpui-kit's set ("languages", "spell-check").
+    #[serde(default)]
+    pub icon: Option<String>,
     /// The editable part of the prompt; `{language}` and `{fallback}` are
     /// replaced with the two languages.
     pub instructions: String,
+}
+
+impl Mode {
+    pub fn icon_name(&self) -> &str {
+        match (self.icon.as_deref(), self.id.as_str()) {
+            (Some(icon), _) => icon,
+            (None, "translate") => "languages",
+            (None, "grammar") => "spell-check",
+            _ => "text-cursor-input",
+        }
+    }
 }
 
 fn default_effort() -> String {
@@ -67,6 +83,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             hotkey: "cmd+shift+space".into(),
+            actions_hotkey: Some("ctrl+alt+a".into()),
             primary_language: "Korean".into(),
             secondary_language: "English".into(),
             save_history: true,
@@ -82,6 +99,7 @@ impl Default for Config {
                     effort: "low".into(),
                     task: "translate".into(),
                     diff: false,
+                    icon: Some("languages".into()),
                     instructions: TRANSLATE_INSTRUCTIONS.into(),
                 },
                 Mode {
@@ -92,11 +110,42 @@ impl Default for Config {
                     effort: "low".into(),
                     task: "proofread".into(),
                     diff: true,
+                    icon: Some("spell-check".into()),
                     instructions: GRAMMAR_INSTRUCTIONS.into(),
                 },
             ],
         }
     }
+}
+
+/// Change one top-level setting in config.toml in place (keeping the rest of
+/// the file as written), or add it at the top.
+pub fn save_setting(key: &str, value: &str) {
+    save_setting_in(&path(), key, value);
+}
+
+fn save_setting_in(path: &std::path::Path, key: &str, value: &str) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let line = format!("{key} = {value}");
+    let mut found = false;
+    let mut out: Vec<String> = Vec::new();
+    let mut in_table = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with('[') {
+            in_table = true;
+        }
+        let is_key = l.split('=').next().is_some_and(|k| k.trim() == key);
+        if !in_table && !found && is_key {
+            out.push(line.clone());
+            found = true;
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !found {
+        out.insert(0, line);
+    }
+    let _ = std::fs::write(path, out.join("\n") + "\n");
 }
 
 pub fn dir() -> PathBuf {
@@ -259,9 +308,22 @@ mod tests {
     }
 
     #[test]
+    fn save_setting_edits_in_place() {
+        let path = std::env::temp_dir().join(format!("charlotte-config-{}.toml", std::process::id()));
+        std::fs::write(&path, "# mine\nappearance = \"system\"\n\n[[modes]]\nid = \"x\"\nappearance = \"keep\"\n").unwrap();
+        save_setting_in(&path, "appearance", "\"dark\"");
+        save_setting_in(&path, "opacity", "0.8");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "opacity = 0.8\n# mine\nappearance = \"dark\"\n\n[[modes]]\nid = \"x\"\nappearance = \"keep\"\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn default_hotkeys_parse() {
         let config = Config::default();
-        let keys = std::iter::once(config.hotkey.clone()).chain(config.modes.iter().filter_map(|m| m.hotkey.clone()));
+        let keys = std::iter::once(config.hotkey.clone())
+            .chain(config.actions_hotkey.clone())
+            .chain(config.modes.iter().filter_map(|m| m.hotkey.clone()));
         for key in keys {
             assert!(key.parse::<global_hotkey::hotkey::HotKey>().is_ok(), "{key}");
         }
