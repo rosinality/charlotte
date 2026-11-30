@@ -59,8 +59,7 @@ fn main() {
         log!("accessibility trusted: {trusted}");
         // Running as Charlotte.app without the permission: ask macOS to show its
         // prompt (a bare cargo binary is attributed to its terminal instead).
-        let bundled = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS"));
-        if !trusted && bundled {
+        if !trusted && is_bundled() {
             selection::request_access();
         }
         let mut models: Vec<String> = config.modes.iter().map(|m| m.model.clone()).filter(|m| m != "test-echo").collect();
@@ -218,6 +217,11 @@ fn register_hotkeys(
         }
     }));
     Ok(manager)
+}
+
+/// Running as Charlotte.app (not a bare binary from a terminal).
+pub fn is_bundled() -> bool {
+    std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS"))
 }
 
 /// Make the app with this pid the active one (focus back after the panel).

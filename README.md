@@ -6,7 +6,7 @@ lisette and liane one place to be reached from.
 
 ```
 scripts/bundle.sh --install   # build dist/Charlotte.app, copy it to ~/Applications, launch it
-cargo run --release           # or run the bare binary (Accessibility then belongs to your terminal)
+cargo run --release           # bare binary: no selection reading (macOS gives it the terminal's Accessibility)
 ```
 
 Quit outil first: charlotte takes over its hotkeys.

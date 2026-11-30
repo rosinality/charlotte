@@ -518,7 +518,11 @@ impl Render for Panel {
                         .text_color(muted)
                         .cursor_pointer()
                         .on_click(|_, _, _| crate::selection::request_access())
-                        .child("Allow Charlotte under Privacy & Security › Accessibility to read the selection (click here)."),
+                        .child(if crate::is_bundled() {
+                            "Allow Charlotte under Privacy & Security › Accessibility to read the selection (click here)."
+                        } else {
+                            "Run Charlotte.app (scripts/bundle.sh --install) to read the selection: macOS gives a binary started from a terminal the terminal's Accessibility permission, not its own."
+                        }),
                 )
             })
             .child(div().flex_1().min_h_0().child(content))
