@@ -32,6 +32,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <!-- No Dock icon, no menu bar. -->
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Empty Trash and Toggle Dark Mode script Finder and System Events. -->
+    <key>NSAppleEventsUsageDescription</key><string>Charlotte runs Empty Trash in Finder and Toggle Dark Mode in System Events when you choose them.</string>
 </dict>
 </plist>
 PLIST

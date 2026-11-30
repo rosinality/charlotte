@@ -80,9 +80,22 @@ impl Command {
     }
 
     pub fn run(self) -> std::io::Result<()> {
+        // Failures (Automation permission denied, say) go to the log rather
+        // than vanishing with the panel.
         let osascript = |script: &str| -> std::io::Result<()> {
-            let mut child = std::process::Command::new("/usr/bin/osascript").args(["-e", script]).spawn()?;
-            std::thread::spawn(move || child.wait());
+            let child = std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", script])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            let title = self.title();
+            std::thread::spawn(move || {
+                if let Ok(out) = child.wait_with_output() {
+                    if !out.status.success() {
+                        crate::log!("system: {title} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    }
+                }
+            });
             Ok(())
         };
         crate::log!("system: {}", self.title());
@@ -134,13 +147,28 @@ fn lock_screen() {
 
 pub struct Commands;
 
+/// Commands that end the session or stop work need a deliberate query: at
+/// least this many characters, and they rank below apps ("sl" + ↩ must not
+/// put the Mac to sleep).
+const DRASTIC_MIN_CHARS: usize = 3;
+const DRASTIC_PENALTY: u32 = 150;
+
+impl Command {
+    fn drastic(self) -> bool {
+        matches!(self, Command::Sleep | Command::Restart | Command::ShutDown | Command::LogOut | Command::Lock)
+    }
+}
+
 impl Source for Commands {
     fn query(&self, query: &str) -> Vec<Item> {
         let mut q = Query::new(query);
+        let long_enough = query.trim().chars().count() >= DRASTIC_MIN_CHARS;
         Command::ALL
             .iter()
+            .filter(|c| long_enough || !c.drastic())
             .filter_map(|&c| {
                 let score = std::iter::once(c.title()).chain(c.keywords().iter().copied()).filter_map(|n| q.score(n)).max()?;
+                let score = if c.drastic() { score.saturating_sub(DRASTIC_PENALTY) } else { score };
                 Some(Item {
                     title: c.title().into(),
                     subtitle: if c.confirms() { "System · press ↩ twice".into() } else { "System".into() },
@@ -236,6 +264,37 @@ mod tests {
         assert!(titles("lock").contains(&"Lock Screen".to_string()));
         assert!(titles("휴지통").contains(&"Empty Trash".to_string()));
         assert!(titles("reboot").contains(&"Restart".to_string()));
+    }
+
+    #[test]
+    fn drastic_commands_need_a_deliberate_query() {
+        let titles = |q: &str| Commands.query(q).into_iter().map(|i| i.title).collect::<Vec<_>>();
+        assert!(!titles("sl").contains(&"Sleep".to_string()));
+        assert!(!titles("re").contains(&"Restart".to_string()));
+        assert!(titles("sleep").contains(&"Sleep".to_string()));
+        // An app whose name starts with the query beats the command.
+        struct OneApp(&'static str);
+        impl Source for OneApp {
+            fn query(&self, query: &str) -> Vec<Item> {
+                let mut q = Query::new(query);
+                q.score(self.0)
+                    .map(|score| Item {
+                        title: self.0.into(),
+                        subtitle: String::new(),
+                        score,
+                        action: Action::Open(PathBuf::from(format!("/Applications/{}.app", self.0))),
+                        icon: None,
+                        tier: Tier::Main,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+        }
+        let sources: Vec<std::sync::Arc<dyn Source>> = vec![std::sync::Arc::new(OneApp("Sleek Notes")), std::sync::Arc::new(Commands)];
+        for q in ["sle", "slee"] {
+            let items = crate::source::search(&sources, q, 5, &Default::default());
+            assert_eq!(items[0].title, "Sleek Notes", "{q}: {items:?}");
+        }
     }
 
     #[test]

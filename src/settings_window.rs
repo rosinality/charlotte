@@ -125,13 +125,15 @@ impl SettingsView {
         let search_key = hotkey_field(|c| c.hotkey.clone(), |c, v| c.hotkey = v, window, cx);
         let actions_key = hotkey_field(
             |c| c.actions_hotkey.clone().unwrap_or_default(),
-            |c, v| c.actions_hotkey = (!v.is_empty()).then_some(v),
+            // "" (not None) for none: None isn't written to config.toml, and the
+            // default would come back on the next launch.
+            |c, v| c.actions_hotkey = Some(v),
             window,
             cx,
         );
         let clipboard_key = hotkey_field(
             |c| c.clipboard_hotkey.clone().unwrap_or_default(),
-            |c, v| c.clipboard_hotkey = (!v.is_empty()).then_some(v),
+            |c, v| c.clipboard_hotkey = Some(v),
             window,
             cx,
         );

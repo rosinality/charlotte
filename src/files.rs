@@ -111,7 +111,12 @@ pub fn parse_line(line: &str) -> Option<Hit> {
 pub fn skipped(path: &Path, root: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(root) else { return true };
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    if parts.first().is_some_and(|p| p == "Library") {
+    // ~/Library is noise, except where cloud drives keep their files:
+    // iCloud Drive (Mobile Documents) and Dropbox/Google Drive/OneDrive
+    // (CloudStorage).
+    if parts.first().is_some_and(|p| p == "Library")
+        && !parts.get(1).is_some_and(|p| p == "Mobile Documents" || p == "CloudStorage")
+    {
         return true;
     }
     parts.iter().enumerate().any(|(i, p)| {
@@ -178,8 +183,34 @@ pub fn search(query: &str) -> Vec<Item> {
     let Some(spotlight) = spotlight_query(query) else { return vec![] };
     let root = root();
     let t = std::time::Instant::now();
+    // mdfind's output is in no particular order, and a short query can match
+    // tens of thousands of files, so the first lines are an arbitrary slice.
+    // Ask first for files used in the last 30 days (what is most likely
+    // wanted), then fill up from everything.
+    let recent = format!("({spotlight}) && kMDItemLastUsedDate >= $time.today(-30)");
+    let mut hits = run_mdfind(&recent, &root, MAX_LINES / 2);
+    let more = run_mdfind(&spotlight, &root, MAX_LINES);
+    for hit in more {
+        if !hits.iter().any(|h| h.path == hit.path) {
+            hits.push(hit);
+        }
+    }
+    let found = hits.len();
+    let items = rank(hits, query);
+    // Counts only: file names stay out of the log.
+    crate::log!("files: {found} found, {} shown in {} ms", items.len(), t.elapsed().as_millis());
+    for item in &items {
+        if let Some(Icon::FileType(key)) = &item.icon {
+            crate::icons::ensure_type(key);
+        }
+    }
+    items
+}
+
+/// One mdfind run, at most `limit` lines, outside the skipped folders.
+fn run_mdfind(query: &str, root: &Path, limit: usize) -> Vec<Hit> {
     let mut cmd = std::process::Command::new("/usr/bin/mdfind");
-    cmd.arg("-onlyin").arg(&root).arg(&spotlight);
+    cmd.arg("-onlyin").arg(root).arg(query);
     for attr in ATTRS {
         cmd.arg("-attr").arg(attr);
     }
@@ -193,9 +224,9 @@ pub fn search(query: &str) -> Vec<Item> {
     }
     let mut hits = Vec::new();
     if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok).take(MAX_LINES) {
+        for line in BufReader::new(out).lines().map_while(Result::ok).take(limit) {
             if let Some(hit) = parse_line(&line) {
-                if !skipped(&hit.path, &root) {
+                if !skipped(&hit.path, root) {
                     hits.push(hit);
                 }
             }
@@ -208,16 +239,7 @@ pub fn search(query: &str) -> Vec<Item> {
             *running = None;
         }
     }
-    let found = hits.len();
-    let items = rank(hits, query);
-    // Counts only: file names stay out of the log.
-    crate::log!("files: {found} found, {} shown in {} ms", items.len(), t.elapsed().as_millis());
-    for item in &items {
-        if let Some(Icon::FileType(key)) = &item.icon {
-            crate::icons::ensure_type(key);
-        }
-    }
-    items
+    hits
 }
 
 /// Stop a running search (the panel closed).
@@ -278,6 +300,8 @@ mod tests {
         assert!(skipped(Path::new("/Users/x/p/target/debug/a"), root));
         assert!(skipped(Path::new("/Users/x/Foo.app/Contents/x.plist"), root));
         assert!(!skipped(Path::new("/Users/x/Documents/report.pdf"), root));
+        assert!(!skipped(Path::new("/Users/x/Library/Mobile Documents/com~apple~CloudDocs/a.pdf"), root));
+        assert!(!skipped(Path::new("/Users/x/Library/CloudStorage/Dropbox/a.pdf"), root));
         assert!(!skipped(Path::new("/Users/x/Documents/target"), root));
         assert!(skipped(Path::new("/elsewhere/a"), root));
     }

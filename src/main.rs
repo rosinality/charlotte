@@ -66,18 +66,38 @@ fn watch_clipboard(cx: &mut App) {
     .detach();
 }
 
+/// New entry limits apply once they have stayed the same for 3 seconds: the
+/// Settings number field writes every keystroke, and typing 2000 passes
+/// through 10, which would prune the history for good.
+fn apply_clipboard_limits(config: &config::Config, store: &clipboard::Store) {
+    use std::sync::Mutex;
+    static PENDING: Mutex<Option<((usize, u64), Instant)>> = Mutex::new(None);
+    let wanted = (config.clipboard_max, config.clipboard_days);
+    let Ok(mut pending) = PENDING.lock() else { return };
+    match *pending {
+        Some((value, since)) if value == wanted => {
+            if since.elapsed() >= Duration::from_secs(3) {
+                store.set_limits(wanted.0, wanted.1);
+            }
+        }
+        _ => *pending = Some((wanted, Instant::now())),
+    }
+}
+
 fn check_clipboard(cx: &mut App) {
     use std::sync::atomic::Ordering::SeqCst;
+    let config = live::current(cx);
+    if let Some(store) = cx.try_global::<ClipboardStore>().map(|s| s.0.clone()) {
+        apply_clipboard_limits(&config, &store);
+    }
     let count = clipboard::change_count();
     if CLIPBOARD_SEEN.swap(count, SeqCst) == count || clipboard::is_quiet() {
         return;
     }
-    let config = live::current(cx);
     if !config.clipboard_history {
         return;
     }
     let Some(store) = cx.try_global::<ClipboardStore>().map(|s| s.0.clone()) else { return };
-    store.set_limits(config.clipboard_max, config.clipboard_days);
     let app = frontmost_app().map(|(name, _)| name);
     match clipboard::read_pasteboard(&config.clipboard_ignore_apps) {
         clipboard::Copied::Text(text) => store.add_text(&text, app),

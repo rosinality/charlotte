@@ -717,7 +717,13 @@ impl Panel {
         let Some(menu) = self.menu.take() else { return };
         let Some(entry) = menu.entries.get(menu.selected) else { return };
         log!("menu: {}", entry.title);
-        self.run_action(entry.action.clone(), window, cx);
+        // The first entry is the row's own action: exactly as ↩ on the row,
+        // with its confirmation (Empty Trash asks twice) and usage counting.
+        if menu.selected == 0 {
+            self.confirm(window, cx);
+        } else {
+            self.run_action(entry.action.clone(), window, cx);
+        }
     }
 
     /// ⌘↩: Show in Finder, for files and apps; copy, for clipboard entries.
