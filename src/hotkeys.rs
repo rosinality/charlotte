@@ -169,6 +169,13 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
             hk.manager.register(h).map(|_| h).map_err(|e| match e {
                 global_hotkey::Error::AlreadyRegistered(_) => match spotlight_uses(&h) {
                     Some(who) => format!("{SPOTLIGHT_ERROR}: {who}'s shortcut is on"),
+                    // Spotlight can keep ⌘Space after its shortcut is turned
+                    // off, until it restarts.
+                    None if h.key == global_hotkey::hotkey::Code::Space && modifier_mask(h.mods) == 1 << 20 => {
+                        "another app already uses it; if you just turned off Spotlight's shortcut, Spotlight may \
+                         hold the key until it restarts (log out and back in)"
+                            .to_string()
+                    }
                     None => "another app already uses it".to_string(),
                 },
                 e => e.to_string(),
