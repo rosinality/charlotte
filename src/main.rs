@@ -63,6 +63,9 @@ fn main() {
         if !trusted && bundled {
             selection::request_access();
         }
+        let mut models: Vec<String> = config.modes.iter().map(|m| m.model.clone()).filter(|m| m != "test-echo").collect();
+        models.sort();
+        llm::prefetch_keys(models);
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Press>();
         let main_key = std::env::var("CHARLOTTE_HOTKEY").unwrap_or_else(|_| config.hotkey.clone());

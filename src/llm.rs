@@ -81,7 +81,9 @@ pub fn api_key(provider: Provider) -> Option<String> {
     Some(key)
 }
 
-/// A request in flight; dropping it doesn't stop it, `cancel` does.
+/// A request in flight. Cancelled when dropped (the panel closed), so a
+/// response nobody will see isn't read to the end; the worker also stops
+/// when the receiving end of its channel is gone.
 pub struct Stream {
     cancelled: Arc<AtomicBool>,
 }
@@ -90,6 +92,27 @@ impl Stream {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Read the keys the modes need, once, at launch (on a worker thread), so
+/// that macOS's one-time Keychain prompt for outil's items comes up then and
+/// not in the middle of a request, where it would take focus and close the
+/// panel.
+pub fn prefetch_keys(models: Vec<String>) {
+    std::thread::spawn(move || {
+        let mut providers: Vec<Provider> = models.iter().map(|m| Provider::of(m)).collect();
+        providers.dedup();
+        for provider in providers {
+            let found = api_key(provider).is_some();
+            crate::log!("{} API key: {}", provider.name(), if found { "found" } else { "missing" });
+        }
+    });
 }
 
 /// Start streaming `prompt` with the mode's model; events go to `tx`.
@@ -188,7 +211,9 @@ fn claude(
         match event["type"].as_str() {
             Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                 if let Some(text) = event["delta"]["text"].as_str() {
-                    let _ = tx.unbounded_send(Event::Text(text.to_string()));
+                    if tx.unbounded_send(Event::Text(text.to_string())).is_err() {
+                        return Ok(());
+                    }
                 }
             }
             Some("message_delta") if event["delta"]["stop_reason"] == "refusal" => {
@@ -248,7 +273,9 @@ fn gemini(
                     continue;
                 }
                 if let Some(text) = part["text"].as_str() {
-                    let _ = tx.unbounded_send(Event::Text(text.to_string()));
+                    if tx.unbounded_send(Event::Text(text.to_string())).is_err() {
+                        return Ok(());
+                    }
                 }
             }
         }

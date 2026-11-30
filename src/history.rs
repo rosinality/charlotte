@@ -36,7 +36,16 @@ impl History {
     }
 
     fn load_from(path: PathBuf, import: Option<PathBuf>) -> Self {
-        let read = |p: &PathBuf| -> Option<Vec<Entry>> { serde_json::from_slice(&std::fs::read(p).ok()?).ok() };
+        let read = |p: &PathBuf| -> Option<Vec<Entry>> {
+            let bytes = std::fs::read(p).ok()?;
+            match serde_json::from_slice(&bytes) {
+                Ok(entries) => Some(entries),
+                Err(e) => {
+                    crate::log!("could not read history {}: {e}", p.display());
+                    None
+                }
+            }
+        };
         let entries = match read(&path) {
             Some(entries) => entries,
             None => match import.as_ref().and_then(read) {
@@ -137,5 +146,15 @@ mod tests {
         assert_eq!(again.latest("translate", "hello").unwrap().output, "안녕하세요");
         assert!(again.entries[0].date.ends_with('Z') && again.entries[0].date.len() == 20);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// outil's real history file, if this machine has one (read-only).
+    #[test]
+    fn reads_outils_real_history() {
+        let path = outil_path();
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let entries: Vec<Entry> = serde_json::from_slice(&bytes).expect("outil's history parses");
+        eprintln!("outil history: {} entries", entries.len());
+        assert!(!entries.is_empty());
     }
 }

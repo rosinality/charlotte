@@ -245,6 +245,15 @@ mod tests {
     }
 
     #[test]
+    fn default_hotkeys_parse() {
+        let config = Config::default();
+        let keys = std::iter::once(config.hotkey.clone()).chain(config.modes.iter().filter_map(|m| m.hotkey.clone()));
+        for key in keys {
+            assert!(key.parse::<global_hotkey::hotkey::HotKey>().is_ok(), "{key}");
+        }
+    }
+
+    #[test]
     fn config_round_trips_through_toml() {
         let config = Config::default();
         let text = toml::to_string_pretty(&config).unwrap();
