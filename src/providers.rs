@@ -114,14 +114,18 @@ fn connecting() -> &'static Mutex<()> {
     C.get_or_init(Default::default)
 }
 
-/// Where status pushes go: the open panel listens (provider name).
-type Events = futures::channel::mpsc::UnboundedSender<String>;
+/// A status push: the provider's name and the push's number on its
+/// connection.
+pub type Push = (String, u64);
+
+/// Where status pushes go: the open panel listens.
+type Events = futures::channel::mpsc::UnboundedSender<Push>;
 fn events() -> &'static Mutex<Option<Events>> {
     static E: OnceLock<Mutex<Option<Events>>> = OnceLock::new();
     E.get_or_init(Default::default)
 }
 
-pub fn listen() -> futures::channel::mpsc::UnboundedReceiver<String> {
+pub fn listen() -> futures::channel::mpsc::UnboundedReceiver<Push> {
     let (tx, rx) = futures::channel::mpsc::unbounded();
     *events().lock().unwrap() = Some(tx);
     rx
@@ -157,10 +161,14 @@ fn client(p: &Provider) -> Result<Arc<Client>, Error> {
     let session = connections().lock().unwrap().session;
     let connect = || {
         let name = name.clone();
+        // Numbered here, on the reader thread, in the order sent: the same count
+        // as Client::pushes, which `run` reads right after its reply.
+        let count = std::sync::atomic::AtomicU64::new(0);
         Client::connect(&p.manifest.socket, &trust(&p.manifest), CONNECT_TIMEOUT, move |status| {
-            crate::log!("providers: {name} is {status:?}");
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            crate::log!("providers: {name} is {status:?} (push {n})");
             if let Some(tx) = events().lock().unwrap().as_ref() {
-                let _ = tx.unbounded_send(name.clone());
+                let _ = tx.unbounded_send((name.clone(), n));
             }
         })
     };
@@ -274,11 +282,13 @@ impl ProviderAction {
     }
 }
 
-/// Carry out a row's action (blocking).
-pub fn run(a: &ProviderAction) -> Result<Then, String> {
+/// Carry out a row's action (blocking). Also returns how many pushes had
+/// come by the reply: only a later one reports the action's outcome.
+pub fn run(a: &ProviderAction) -> Result<(Then, u64), String> {
     let p = all().into_iter().find(|p| p.manifest.name == a.provider).ok_or("the provider is gone")?;
     let client = client(&p).map_err(|e| e.to_string())?;
-    client.run(&a.row, &a.action, RUN_TIMEOUT).map_err(|e| e.to_string())
+    let then = client.run(&a.row, &a.action, RUN_TIMEOUT).map_err(|e| e.to_string())?;
+    Ok((then, client.pushes()))
 }
 
 /// "Search lisette": typing the app's name or keyword offers its keyword.

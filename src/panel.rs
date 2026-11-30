@@ -418,7 +418,8 @@ pub struct Panel {
     provider: Option<String>,
     /// A provider is unlocking (its Touch ID sheet takes the focus): don't
     /// close on losing it, until then.
-    hold_open: Option<Instant>,
+    /// When it began, the provider, and the pushes seen by its reply.
+    hold_open: Option<(Instant, String, u64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -464,7 +465,7 @@ impl Panel {
                 log!("panel window active: {active}");
                 // Close only on active -> inactive, never while it is opening.
                 // Focus went to another app (a click elsewhere): leave it there.
-                let holding = this.hold_open.is_some_and(|t| t.elapsed() < HOLD_OPEN);
+                let holding = this.hold_open.as_ref().is_some_and(|(t, _, _)| t.elapsed() < HOLD_OPEN);
                 if this.was_active && !active && !holding {
                     this.dismiss(false, window, cx);
                 }
@@ -888,10 +889,13 @@ impl Panel {
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             use futures::StreamExt as _;
-            while let Some(name) = rx.next().await {
+            while let Some((name, n)) = rx.next().await {
                 let alive = handle.update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        let held = this.hold_open.take().is_some();
+                        // Only a push sent after the action's reply ends the
+                        // hold (one sent as the unlock started doesn't).
+                        let ends_hold = this.hold_open.as_ref().is_some_and(|(_, p, seen)| *p == name && n > *seen);
+                        let held = ends_hold && this.hold_open.take().is_some();
                         if this.provider.as_deref() == Some(name.as_str()) {
                             this.items.clear();
                             this.refilter(cx);
@@ -914,6 +918,7 @@ impl Panel {
     /// Ask the provider to carry out an action, then do what it says.
     fn run_provider(&mut self, a: crate::providers::ProviderAction, window: &mut Window, cx: &mut Context<Self>) {
         log!("run {}", Action::Provider(a.clone()).log_label());
+        let provider = a.provider.clone();
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -928,7 +933,7 @@ impl Panel {
                 })
                 .await;
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |this, cx| this.after_provider(result, window, cx));
+                let _ = this.update(cx, |this, cx| this.after_provider(provider, result, window, cx));
             });
         })
         .detach();
@@ -936,21 +941,22 @@ impl Panel {
 
     fn after_provider(
         &mut self,
-        result: Result<charlotte_provider::Then, String>,
+        provider: String,
+        result: Result<(charlotte_provider::Then, u64), String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use charlotte_provider::Then;
         match result {
-            Ok(Then::Close) => self.dismiss(true, window, cx),
-            Ok(Then::Paste) => self.paste_into_previous(window, cx),
-            Ok(Then::Hide) => self.dismiss(false, window, cx),
-            Ok(Then::Refresh) => {
-                self.hold_open = Some(Instant::now());
+            Ok((Then::Close, _)) => self.dismiss(true, window, cx),
+            Ok((Then::Paste, _)) => self.paste_into_previous(window, cx),
+            Ok((Then::Hide, _)) => self.dismiss(false, window, cx),
+            Ok((Then::Refresh, seen)) => {
+                self.hold_open = Some((Instant::now(), provider, seen));
                 self.items.clear();
                 self.refilter(cx);
             }
-            Ok(Then::Stay) => {}
+            Ok((Then::Stay, _)) => {}
             Err(message) => {
                 log!("provider action failed: {message}");
                 if let Some(row) = self.items.get_mut(self.selected) {
@@ -1061,7 +1067,10 @@ impl Panel {
             self.confirm_after_late = true;
             return;
         }
-        log!("run {}", item.action.log_label());
+        // Provider rows log in run_provider (also reached by ⌘K and shortcuts).
+        if !matches!(item.action, Action::Provider(_)) {
+            log!("run {}", item.action.log_label());
+        }
         // Empty Trash: the first ↩ asks, the second runs.
         if let Action::System(command) = &item.action {
             if command.confirms() && self.armed.as_ref() != Some(&item.action) {

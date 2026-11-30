@@ -54,11 +54,14 @@ pub struct Client {
     /// Set on drop: ends the reader thread.
     closed: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
+    pushes: Arc<AtomicU64>,
 }
 
 impl Client {
     /// Connect, check the provider's signature, and say hello. `on_status`
-    /// runs on a reader thread whenever the provider pushes a status.
+    /// runs on the reader thread whenever the provider pushes a status, in
+    /// the order sent and before any later line is read (see
+    /// [`Client::pushes`]).
     pub fn connect(
         socket: &Path,
         trust: &Trust,
@@ -72,8 +75,10 @@ impl Client {
         let alive = Arc::new(AtomicBool::new(true));
         let closed = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(Status::Busy));
+        let pushes = Arc::new(AtomicU64::new(0));
         {
             let (pending, alive, status) = (pending.clone(), alive.clone(), status.clone());
+            let pushes = pushes.clone();
             let closed = closed.clone();
             std::thread::Builder::new()
                 .name("charlotte-provider-client".into())
@@ -94,6 +99,7 @@ impl Client {
                             None => {
                                 if let Reply::Status { status: s } = reply {
                                     *status.lock().unwrap() = s;
+                                    pushes.fetch_add(1, Ordering::SeqCst);
                                     on_status(s);
                                 }
                             }
@@ -105,7 +111,8 @@ impl Client {
                 })
                 .map_err(Error::Io)?;
         }
-        let client = Client { writer: Mutex::new(stream), next: AtomicU64::new(1), pending, alive, closed, status };
+        let client =
+            Client { writer: Mutex::new(stream), next: AtomicU64::new(1), pending, alive, closed, status, pushes };
         match client.request(RequestBody::Hello { version: VERSION }, timeout)? {
             Reply::Hello { version, status, .. } => {
                 if version != VERSION {
@@ -156,6 +163,13 @@ impl Client {
             Reply::Rows { rows, .. } => Ok(rows),
             other => Err(Error::Protocol(format!("expected rows, got {other:?}"))),
         }
+    }
+
+    /// How many status pushes have been read. Lines are read in order, so
+    /// right after a reply this counts every push sent before it: a push
+    /// numbered higher came after the reply.
+    pub fn pushes(&self) -> u64 {
+        self.pushes.load(Ordering::SeqCst)
     }
 
     pub fn run(&self, row: &str, action: &str, timeout: Duration) -> Result<Then, Error> {

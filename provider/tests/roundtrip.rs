@@ -72,6 +72,7 @@ fn search_run_and_status_push() {
     *vault.0.lock().unwrap() = Status::Locked;
     server.notify(Status::Locked);
     assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), Status::Locked);
+    assert_eq!(client.pushes(), 1);
     assert_eq!(client.status(), Status::Locked);
     assert!(client.search("git", Duration::from_secs(1)).unwrap().is_empty());
 
@@ -108,4 +109,39 @@ fn connections_end_while_pushes_are_written() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(server.connections(), 0);
+}
+
+/// Pushes a status while handling `run`, before its reply (as lisette does
+/// when an unlock starts).
+struct PushesFirst(Mutex<Option<Arc<Server>>>);
+
+impl Handler for PushesFirst {
+    fn status(&self) -> Status {
+        Status::Locked
+    }
+    fn search(&self, _: &str) -> Vec<Row> {
+        vec![]
+    }
+    fn run(&self, _: &str, _: &str) -> Result<Then, String> {
+        if let Some(server) = self.0.lock().unwrap().as_ref() {
+            server.notify(Status::Locked);
+        }
+        Ok(Then::Refresh)
+    }
+}
+
+#[test]
+fn a_push_before_the_reply_is_counted_by_it() {
+    let socket = scratch().join("order.sock");
+    let manifest = Manifest::new("order", "Order", "com.example.order", socket.clone(), "o");
+    let handler = Arc::new(PushesFirst(Mutex::new(None)));
+    let server = Arc::new(Server::start(&manifest, Trust::same_user_for_development(), handler.clone()).unwrap());
+    *handler.0.lock().unwrap() = Some(server.clone());
+    let client = Client::connect(&socket, &Trust::same_user_for_development(), Duration::from_secs(1), |_| {}).unwrap();
+    for i in 1..=50 {
+        assert_eq!(client.run("unlock", "unlock", Duration::from_secs(1)).unwrap(), Then::Refresh);
+        // Charlotte waits for a push numbered above this one.
+        assert_eq!(client.pushes(), i);
+    }
+    *handler.0.lock().unwrap() = None;
 }
