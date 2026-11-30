@@ -1,0 +1,30 @@
+[package]
+name = "charlotte"
+version = "0.1.0"
+edition = "2021"
+description = "One quick-access window for macOS: launch apps, and later ask outil, louise, lisette and liane"
+publish = false
+
+[dependencies]
+# GPUI comes through GPUI Kit (same pin as liane); main.rs aliases it as `gpui`.
+gpui-kit = { version = "0.10", default-features = false, features = ["component", "assets"] }
+global-hotkey = "0.10"
+nucleo-matcher = "0.3"
+# macOS hands back Hangul file names decomposed (NFD).
+unicode-normalization = "0.1"
+futures = "0.3"
+dirs = "6"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder"] }
+
+# gpui-kit builds GPUI at opt-level 3 even in dev; mirror it so debug builds aren't painfully slow.
+[profile.dev.package.gpui-pre]
+opt-level = 3
+[profile.dev.package.gpui-pre-platform]
+opt-level = 3
+[profile.dev.package.gpui-pre-macros]
+opt-level = 3
