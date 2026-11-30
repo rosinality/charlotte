@@ -124,7 +124,10 @@ pub fn stream(mode: &Mode, prompt: Prompt, tx: UnboundedSender<Event>) -> Stream
     std::thread::spawn(move || {
         // Smoke tests: a model that streams the text back, no network.
         if model == "test-echo" {
-            let text = prompt.user.trim_start_matches("<text>\n").trim_end_matches("\n</text>").to_string();
+            // CHARLOTTE_ECHO_OUTPUT: answer this instead (to see a diff or notes).
+            let text = std::env::var("CHARLOTTE_ECHO_OUTPUT").unwrap_or_else(|_| {
+                prompt.user.trim_start_matches("<text>\n").trim_end_matches("\n</text>").to_string()
+            });
             for word in text.split_inclusive(' ') {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 let _ = tx.unbounded_send(Event::Text(word.to_string()));

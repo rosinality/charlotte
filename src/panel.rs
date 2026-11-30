@@ -213,7 +213,10 @@ fn open(opened: Opened, cx: &mut App) {
             apply_appearance(window, cx);
             let panel = cx.new(|cx| Panel::new(sources, opened, window, cx));
             *slot.borrow_mut() = Some(panel.downgrade());
-            cx.new(|cx| Root::new(panel, window, cx))
+            // gpui-component's root paints the theme's opaque background under
+            // everything; styles set on Root itself win, so clear it and let the
+            // panel paint its own (translucent) background.
+            cx.new(|cx| Root::new(panel, window, cx).bg(gpui::transparent_black()))
         },
     );
     let panel = created.borrow_mut().take();

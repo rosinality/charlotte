@@ -347,7 +347,14 @@ impl CommandView {
 fn diff_text(segments: &[diff::Segment]) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
+    let mut previous = Kind::Same;
     for segment in segments {
+        // A thin gap between a removed word and its replacement, so "hashave"
+        // reads as "has have" (display only; Copy uses the result itself).
+        if previous == Kind::Removed && segment.kind == Kind::Added {
+            text.push('\u{2009}');
+        }
+        previous = segment.kind;
         let start = text.len();
         text.push_str(&segment.text);
         let range = start..text.len();

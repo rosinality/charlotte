@@ -44,7 +44,9 @@ fn main() {
     log!("charlotte starting (pid {})", std::process::id());
     let config = Arc::new(config::Config::load());
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    // The whole Lucide set (the default bundle holds only gpui-component's own
+    // icons), so commands and a mode's `icon` can use any of them.
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         set_accessory();
