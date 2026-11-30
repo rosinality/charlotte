@@ -608,8 +608,29 @@ fn hotkey_item(title: &'static str, about: &str, field: &HotkeyField, intent: In
         (Some(error), None) => format!(" Couldn't use that ({error})."),
         _ => String::new(),
     };
-    SettingItem::new(title, SettingField::render(move |_, _, _| div().w(px(200.)).child(Input::new(&input))))
-        .description(format!("{about} Like cmd+shift+space or alt+space; applies on ↩.{status}"))
+    let spotlight = hotkeys::spotlight_conflict(&intent, cx);
+    let status = if spotlight {
+        format!("{status} Turn off Spotlight's shortcut in Keyboard Shortcuts › Spotlight; Charlotte then takes the key by itself.")
+    } else {
+        status
+    };
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, _, _| {
+            div().w(px(200.)).flex().flex_col().gap_2().child(Input::new(&input)).when(spotlight, |d| {
+                d.child(
+                    Button::new(SharedString::from(format!("spotlight-{title}")))
+                        .label("Keyboard Shortcuts…")
+                        .on_click(|_, _, _| {
+                            let _ = std::process::Command::new("/usr/bin/open")
+                                .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+                                .status();
+                        }),
+                )
+            })
+        }),
+    )
+    .description(format!("{about} Like cmd+shift+space or alt+space; applies on ↩.{status}"))
 }
 
 /// A new mode at the end, with a fresh id.

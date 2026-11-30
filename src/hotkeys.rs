@@ -83,6 +83,67 @@ pub fn wanted(config: &crate::config::Config) -> Vec<(Intent, String)> {
     keys
 }
 
+/// Spotlight's own shortcuts (System Settings › Keyboard › Keyboard
+/// Shortcuts › Spotlight): which one, if on, is this key? macOS keeps them
+/// in com.apple.symbolichotkeys: 64 is "Show Spotlight search", 65 "Show
+/// Finder search window", as (character, key code, modifier mask).
+pub fn spotlight_uses(hotkey: &HotKey) -> Option<&'static str> {
+    use global_hotkey::hotkey::Code;
+    // Only Space is compared (key code 49): Spotlight's keys are on it by
+    // default, and other keys would need a key-code table.
+    if hotkey.key != Code::Space {
+        return None;
+    }
+    let mask = modifier_mask(hotkey.mods);
+    let path = dirs::home_dir()?.join("Library/Preferences/com.apple.symbolichotkeys.plist");
+    spotlight_in(&plist::Value::from_file(path).ok()?, mask)
+}
+
+fn spotlight_in(prefs: &plist::Value, mask: u64) -> Option<&'static str> {
+    let keys = prefs.as_dictionary()?.get("AppleSymbolicHotKeys")?.as_dictionary()?;
+    [("64", "Spotlight"), ("65", "Spotlight's Finder search")].into_iter().find_map(|(id, name)| {
+        let entry = keys.get(id)?.as_dictionary()?;
+        let enabled = entry.get("enabled").and_then(|v| v.as_boolean().or(v.as_signed_integer().map(|n| n != 0)))?;
+        let params = entry.get("value")?.as_dictionary()?.get("parameters")?.as_array()?;
+        let code = params.get(1)?.as_unsigned_integer()?;
+        let mods = params.get(2)?.as_unsigned_integer()?;
+        (enabled && code == 49 && mods == mask).then_some(name)
+    })
+}
+
+/// macOS's modifier bits (NSEvent.ModifierFlags) for global-hotkey's
+/// modifiers; "cmd" parses to META.
+fn modifier_mask(mods: global_hotkey::hotkey::Modifiers) -> u64 {
+    use global_hotkey::hotkey::Modifiers;
+    [(Modifiers::SHIFT, 1 << 17), (Modifiers::CONTROL, 1 << 18), (Modifiers::ALT, 1 << 19), (Modifiers::META, 1 << 20)]
+        .into_iter()
+        .filter(|(m, _)| mods.contains(*m))
+        .map(|(_, bit)| bit)
+        .sum()
+}
+
+/// The start of the error when Spotlight holds the key (Settings offers to
+/// open Keyboard Shortcuts).
+pub const SPOTLIGHT_ERROR: &str = "Spotlight uses it";
+
+pub fn spotlight_conflict(intent: &Intent, cx: &App) -> bool {
+    cx.try_global::<Hotkeys>().and_then(|h| h.errors.get(intent)).is_some_and(|e| e.starts_with(SPOTLIGHT_ERROR))
+}
+
+/// Try again the hotkeys that failed: a key another app held (Spotlight,
+/// before its shortcut is turned off) works as soon as it is free. Returns
+/// whether any came free.
+pub fn retry(cx: &mut App) -> bool {
+    let Some(hk) = cx.try_global::<Hotkeys>() else { return false };
+    if hk.errors.is_empty() {
+        return false;
+    }
+    let before = hk.errors.len();
+    let config = crate::live::current(cx);
+    apply(wanted(&config), cx);
+    cx.global::<Hotkeys>().errors.len() < before
+}
+
 /// Make the registered hotkeys match `wanted`.
 pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
     if !cx.has_global::<Hotkeys>() {
@@ -106,7 +167,10 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
         }
         let result = spec.parse::<HotKey>().map_err(|e| format!("not a hotkey: {e}")).and_then(|h| {
             hk.manager.register(h).map(|_| h).map_err(|e| match e {
-                global_hotkey::Error::AlreadyRegistered(_) => "another app already uses it".to_string(),
+                global_hotkey::Error::AlreadyRegistered(_) => match spotlight_uses(&h) {
+                    Some(who) => format!("{SPOTLIGHT_ERROR}: {who}'s shortcut is on"),
+                    None => "another app already uses it".to_string(),
+                },
                 e => e.to_string(),
             })
         });
@@ -122,8 +186,11 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
                 hk.errors.remove(&intent);
             }
             Err(e) => {
-                let keeping = hk.registered.get(&intent).map(|r| r.spec.clone());
-                crate::log!("could not register hotkey {spec} for {intent:?}: {e} (keeping {keeping:?})");
+                // Retried every few seconds: logged only when it changes.
+                if hk.errors.get(&intent) != Some(&e) {
+                    let keeping = hk.registered.get(&intent).map(|r| r.spec.clone());
+                    crate::log!("could not register hotkey {spec} for {intent:?}: {e} (keeping {keeping:?})");
+                }
                 hk.errors.insert(intent, e);
             }
         }
@@ -133,4 +200,34 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
 /// The key that is actually active for `intent`, if any.
 pub fn active(intent: &Intent, cx: &App) -> Option<String> {
     cx.try_global::<Hotkeys>()?.registered.get(intent).map(|r| r.spec.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifier_masks_match_macos() {
+        // Spotlight's defaults: ⌘Space is 1048576, ⌘⌥Space 1572864.
+        let mask = |s: &str| modifier_mask(s.parse::<HotKey>().unwrap().mods);
+        assert_eq!(mask("cmd+space"), 1_048_576);
+        assert_eq!(mask("cmd+alt+space"), 1_572_864);
+        assert_eq!(mask("ctrl+shift+space"), (1 << 18) | (1 << 17));
+    }
+
+    #[test]
+    fn reads_spotlights_shortcut() {
+        let prefs = |enabled: bool| {
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>AppleSymbolicHotKeys</key><dict>
+                <key>64</key><dict><key>enabled</key><{enabled}/><key>value</key><dict><key>parameters</key>
+                <array><integer>65535</integer><integer>49</integer><integer>1048576</integer></array>
+                <key>type</key><string>standard</string></dict></dict></dict></dict></plist>"#
+            );
+            plist::Value::from_reader_xml(xml.as_bytes()).unwrap()
+        };
+        assert_eq!(spotlight_in(&prefs(true), 1_048_576), Some("Spotlight"));
+        assert_eq!(spotlight_in(&prefs(false), 1_048_576), None);
+        assert_eq!(spotlight_in(&prefs(true), 1_572_864), None);
+    }
 }

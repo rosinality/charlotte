@@ -160,6 +160,19 @@ impl CommandView {
         this
     }
 
+    /// The selection arrived after the view opened (read with ⌘C).
+    pub fn set_text(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_text = text.as_ref().is_some_and(|t| !t.trim().is_empty());
+        if let Some(text) = text.filter(|_| has_text) {
+            self.source.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        self.source.update(cx, |s, cx| s.focus(window, cx));
+        if has_text {
+            self.run_or_restore(false, cx);
+        }
+        cx.notify();
+    }
+
     fn mode(&self) -> &Mode {
         &self.config.modes[self.mode]
     }

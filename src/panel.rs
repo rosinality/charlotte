@@ -99,6 +99,10 @@ pub struct Opened {
     pub selection: Option<String>,
     /// Whether charlotte may read the selection (Accessibility).
     pub trusted: bool,
+    /// The selection is still being read with ⌘C: the panel shows at once
+    /// without taking the keyboard (⌘C must reach the app before it), and
+    /// [`deliver_selection`] fills it in and takes the keyboard.
+    pub pending: bool,
 }
 
 #[derive(Clone)]
@@ -197,6 +201,23 @@ fn close_and_paste(text: String, cx: &mut App) {
     .detach();
 }
 
+/// The selection read after the panel opened (see [`Opened::pending`]): put
+/// it in the mode or the selection actions, then take the keyboard.
+pub fn deliver_selection(text: Option<String>, cx: &mut App) {
+    let Some(open) = current(cx) else { return };
+    let quiet = std::env::var_os("CHARLOTTE_QUIET").is_some();
+    let panel = open.panel.clone();
+    let _ = open.handle.update(cx, |_, window, cx| {
+        let _ = panel.update(cx, |panel, cx| panel.set_selection(text, window, cx));
+        if !quiet {
+            window.activate_window();
+        }
+    });
+    if !quiet {
+        cx.activate(true);
+    }
+}
+
 fn open(opened: Opened, cx: &mut App) {
     log!("hotkey: open {:?} (frontmost before: {:?})", opened.intent, opened.frontmost);
     // On the display under the mouse (else the main one), a little above the
@@ -212,6 +233,7 @@ fn open(opened: Opened, cx: &mut App) {
     let display_id = display.as_ref().map(|d| d.id());
     let sources = cx.global::<Sources>().0.clone();
     let previous = opened.frontmost.as_ref().map(|(_, pid)| *pid);
+    let pending = opened.pending;
     let quiet = std::env::var_os("CHARLOTTE_QUIET").is_some();
     let config = cx.global::<ConfigStore>().0.clone();
     crate::providers::refresh(&config);
@@ -231,7 +253,7 @@ fn open(opened: Opened, cx: &mut App) {
             is_movable: false,
             is_resizable: false,
             // CHARLOTTE_QUIET: smoke tests open it without taking the keyboard.
-            focus: !quiet,
+            focus: !quiet && !pending,
             show: true,
             window_background: background,
             display_id,
@@ -252,7 +274,7 @@ fn open(opened: Opened, cx: &mut App) {
     match (result, panel) {
         (Ok(handle), Some(panel)) => {
             cx.set_global(PanelWindow(Some(OpenPanel { handle: handle.into(), previous, panel })));
-            if !quiet {
+            if !quiet && !pending {
                 // For the input method; see the module comment.
                 cx.activate(true);
             }
@@ -517,6 +539,25 @@ impl Panel {
         this
     }
 
+    fn set_selection(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened.selection = text.clone();
+        self.opened.pending = false;
+        match &self.screen {
+            Screen::Command(view, _) => {
+                let view = view.clone();
+                view.update(cx, |view, cx| view.set_text(text, window, cx));
+            }
+            Screen::Search if self.actions.is_some() => {
+                let config = cx.global::<ConfigStore>().0.clone();
+                self.actions = Some((text.clone(), selection_actions(&config, text.as_deref())));
+                self.refilter(cx);
+                self.input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            Screen::Search => {}
+        }
+        cx.notify();
+    }
+
     fn intent(&self, cx: &App) -> Intent {
         match &self.screen {
             Screen::Search if self.actions.is_some() => Intent::Actions,
@@ -649,6 +690,7 @@ impl Panel {
         self.late_generation += 1;
         let generation = self.late_generation;
         let query = self.query.clone();
+        let content_query = query.clone();
         let wants_files = crate::files::spotlight_query(&query).is_some();
         let wants_dictionary = crate::dictionary::wants(&query);
         let wants_currency = crate::currency::parse(&query).is_some();
@@ -674,11 +716,29 @@ impl Panel {
                     items
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.late_generation == generation {
-                    this.merge_late(late, cx);
+            let shown = late.iter().filter(|i| i.tier == source::Tier::Files).cloned().collect::<Vec<_>>();
+            let current = this
+                .update(cx, |this, cx| {
+                    let current = this.late_generation == generation;
+                    if current {
+                        this.merge_late(late, cx);
+                    }
+                    current
+                })
+                .unwrap_or(false);
+            // Then files whose contents match: slower, so they come second
+            // and never hold up the name matches.
+            if current && wants_files {
+                let contents =
+                    cx.background_spawn(async move { crate::files::search_contents(&content_query, &shown) }).await;
+                if !contents.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.late_generation == generation {
+                            this.merge_late(contents, cx);
+                        }
+                    });
                 }
-            });
+            }
         })
         .detach();
     }
@@ -1279,7 +1339,7 @@ impl Panel {
             Some(Action::Copy(_)) => "Copy",
             Some(Action::Open(p)) if p.extension().is_some_and(|e| e == "app") => "Open",
             Some(Action::Open(_)) => "Open",
-            Some(Action::OpenUrl(_)) | Some(Action::OpenBundle(_)) => "Open",
+            Some(Action::OpenUrl(_)) | Some(Action::OpenBundle(_)) | Some(Action::SettingsPane(_)) => "Open",
             Some(_) => "Run",
             None => "",
         };
@@ -1386,7 +1446,7 @@ fn menu_entries(item: &Item) -> Vec<MenuEntry> {
     let mut entries = vec![entry(
         match &item.action {
             Action::Copy(_) => "Copy",
-            Action::Open(_) | Action::OpenUrl(_) => "Open",
+            Action::Open(_) | Action::OpenUrl(_) | Action::SettingsPane(_) | Action::OpenBundle(_) => "Open",
             _ => "Run",
         },
         item.action.clone(),

@@ -34,6 +34,7 @@ mod panel;
 mod provider_check;
 mod providers;
 mod selection;
+mod settings_panes;
 mod settings_window;
 mod source;
 mod system;
@@ -122,15 +123,20 @@ fn check_clipboard(cx: &mut App) {
 struct AppsStore(Arc<apps::Apps>);
 impl Global for AppsStore {}
 
+struct PanesStore(Arc<settings_panes::Panes>);
+impl Global for PanesStore {}
+
 /// Build the search sources from the current config: apps, charlotte's
 /// commands (its modes), saved results.
 pub fn rebuild_sources(cx: &mut App) {
     let config = live::current(cx);
     let apps: Arc<dyn source::Source> = cx.global::<AppsStore>().0.clone();
+    let panes: Arc<dyn source::Source> = cx.global::<PanesStore>().0.clone();
     let saved = history::Saved::new(cx.global::<command::HistoryStore>().0.shared(), &config);
     let sources: Vec<Arc<dyn source::Source>> = vec![
         Arc::new(answers::Answers::new(&config)),
         apps,
+        panes,
         Arc::new(source::Commands::new(&config)),
         Arc::new(system::Commands),
         Arc::new(system::QuitApps),
@@ -179,7 +185,12 @@ fn main() {
         log!("indexed {} apps in {} ms", apps.all().len(), t.elapsed().as_millis());
         icons::prefetch(apps.all().iter().map(|a| a.path.clone()).collect());
         cx.set_global(AppsStore(Arc::new(apps)));
+        let t = Instant::now();
+        let panes = settings_panes::Panes::scan();
+        log!("indexed {} settings pages in {} ms", panes.len(), t.elapsed().as_millis());
+        cx.set_global(PanesStore(Arc::new(panes)));
         rebuild_sources(cx);
+        watch_apps(cx);
         let trusted = selection::is_trusted();
         log!("accessibility trusted: {trusted}");
         // Running as Charlotte.app without the permission: ask macOS to show its
@@ -195,6 +206,16 @@ fn main() {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Press>();
         hotkeys::install(tx.clone(), cx);
         hotkeys::apply(hotkeys::wanted(&config), cx);
+        // A key that was taken (Spotlight's ⌘Space) works once it is freed.
+        cx.spawn(async move |cx| loop {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = cx.update(|cx| {
+                if hotkeys::retry(cx) {
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Some(press) = rx.next().await {
                 let open = cx.update(|cx| panel::is_open(cx));
@@ -202,15 +223,40 @@ fn main() {
                 // when the panel is open (it would read charlotte's own).
                 let trusted = selection::is_trusted();
                 let wants = press.intent.wants_selection() && !open;
-                let selection = match std::env::var("CHARLOTTE_TEXT") {
-                    // Smoke tests: a stand-in selection.
-                    Ok(text) if wants => Some(text),
-                    _ if wants && trusted => capture_selection(cx).await,
-                    _ => None,
+                // Accessibility answers at once; an app without it needs ⌘C,
+                // which can take up to 300 ms: then the panel shows first
+                // (without the keyboard) and the text follows.
+                let late = std::env::var("CHARLOTTE_TEXT_DELAY_MS").ok().and_then(|ms| ms.parse::<u64>().ok());
+                let (selection, pending) = match std::env::var("CHARLOTTE_TEXT") {
+                    // Smoke tests: a stand-in selection (CHARLOTTE_TEXT_DELAY_MS:
+                    // arriving late, as with ⌘C).
+                    Ok(_) if wants && late.is_some() => (None, true),
+                    Ok(text) if wants => (Some(text), false),
+                    _ if wants && trusted => match quick_selection() {
+                        Some(found) => (found, false),
+                        None => (None, true),
+                    },
+                    _ => (None, false),
                 };
-                let opened =
-                    Opened { at: press.at, frontmost: press.frontmost, intent: press.intent, selection, trusted };
+                let opened = Opened {
+                    at: press.at,
+                    frontmost: press.frontmost,
+                    intent: press.intent,
+                    selection,
+                    trusted,
+                    pending,
+                };
                 let _ = cx.update(|cx| panel::toggle(opened, cx));
+                if pending {
+                    let text = match (std::env::var("CHARLOTTE_TEXT"), late) {
+                        (Ok(text), Some(ms)) => {
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
+                            Some(text)
+                        }
+                        _ => copy_selection(cx).await,
+                    };
+                    let _ = cx.update(|cx| panel::deliver_selection(text, cx));
+                }
             }
         })
         .detach();
@@ -258,21 +304,26 @@ fn main() {
     });
 }
 
-/// The selected text in the frontmost app: Accessibility first, else ⌘C
-/// with the clipboard put back.
-async fn capture_selection(cx: &mut AsyncApp) -> Option<String> {
+/// The selected text through Accessibility: Some(text or nothing) when the
+/// app answers, None when it doesn't support it (then ⌘C is needed).
+fn quick_selection() -> Option<Option<String>> {
     let t = Instant::now();
     match selection::accessibility_selection() {
         selection::AxSelection::Text(text) => {
             log!("selection: {} chars via Accessibility in {} ms", text.chars().count(), t.elapsed().as_millis());
-            return Some(text);
+            Some(Some(text))
         }
         selection::AxSelection::Empty => {
             log!("selection: empty");
-            return None;
+            Some(None)
         }
-        selection::AxSelection::Unsupported => {}
+        selection::AxSelection::Unsupported => None,
     }
+}
+
+/// The selected text through ⌘C, with the clipboard put back.
+async fn copy_selection(cx: &mut AsyncApp) -> Option<String> {
+    let t = Instant::now();
     // charlotte's own ⌘C and the restore after it aren't clipboard history.
     let _quiet = clipboard::Quiet::start();
     let snapshot = selection::Snapshot::take();
@@ -297,6 +348,31 @@ async fn capture_selection(cx: &mut AsyncApp) -> Option<String> {
         t.elapsed().as_millis()
     );
     text.filter(|t| !t.is_empty())
+}
+
+/// Every 10 s: if an app was added, removed or replaced, index the apps
+/// again (off the main thread) and search the new list.
+fn watch_apps(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut last = cx.background_spawn(async { apps::fingerprint() }).await;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(10)).await;
+            let now = cx.background_spawn(async { apps::fingerprint() }).await;
+            if now == last {
+                continue;
+            }
+            last = now;
+            let t = Instant::now();
+            let apps = cx.background_spawn(async { apps::Apps::scan() }).await;
+            log!("apps changed: indexed {} apps in {} ms", apps.all().len(), t.elapsed().as_millis());
+            let _ = cx.update(|cx| {
+                icons::prefetch(apps.all().iter().map(|a| a.path.clone()).collect());
+                cx.set_global(AppsStore(Arc::new(apps)));
+                rebuild_sources(cx);
+            });
+        }
+    })
+    .detach();
 }
 
 /// No Dock icon and no menu bar; never activated on its own.

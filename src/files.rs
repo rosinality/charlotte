@@ -22,6 +22,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_LINES: usize = 400;
 const MAX_RESULTS: usize = 8;
 pub const MIN_CHARS: usize = 2;
+pub const CONTENT_MIN_CHARS: usize = 3;
+/// Content matches shown below the name matches.
+const MAX_CONTENT_RESULTS: usize = 4;
 
 /// The mdfind being read, so the next query can stop it.
 static RUNNING: Mutex<Option<u32>> = Mutex::new(None);
@@ -35,24 +38,121 @@ fn has_hangul(s: &str) -> bool {
     s.chars().any(|c| matches!(c as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F))
 }
 
-/// The Spotlight query for `query`, or None when it is too short.
-pub fn spotlight_query(query: &str) -> Option<String> {
+/// A file query: its words, and the kinds asked for (`kind:pdf`).
+#[derive(Debug, PartialEq)]
+pub struct FileQuery {
+    pub words: Vec<String>,
+    /// Spotlight conditions, one per `kind:` (any of them matches).
+    pub kinds: Vec<String>,
+}
+
+/// `kind:` (or `종류:`) names and the content types they mean.
+const KINDS: [(&[&str], &[&str]); 13] = [
+    (&["pdf"], &["com.adobe.pdf"]),
+    (&["image", "images", "photo", "picture", "사진", "이미지"], &["public.image"]),
+    (&["folder", "folders", "폴더"], &["public.folder"]),
+    (&["text", "txt", "텍스트"], &["public.plain-text"]),
+    (&["markdown", "md"], &["net.daringfireball.markdown"]),
+    (
+        &["word", "doc", "docx", "document", "문서"],
+        &[
+            "org.openxmlformats.wordprocessingml.document",
+            "com.microsoft.word.doc",
+            "com.apple.iwork.pages.sffpages",
+            "com.apple.iwork.pages.pages",
+        ],
+    ),
+    (&["spreadsheet", "excel", "xlsx", "numbers", "스프레드시트"], &["public.spreadsheet"]),
+    (&["presentation", "slides", "ppt", "pptx", "keynote", "프레젠테이션"], &["public.presentation"]),
+    (&["movie", "video", "동영상", "비디오"], &["public.movie"]),
+    (&["audio", "music", "song", "음악", "오디오"], &["public.audio"]),
+    (&["archive", "zip", "압축"], &["public.archive"]),
+    (&["code", "source", "코드"], &["public.source-code"]),
+    (&["mail", "email", "메일"], &["com.apple.mail.emlx"]),
+];
+
+fn escape(w: &str) -> String {
+    w.replace('\\', "\\\\").replace('"', "\\\"").replace('*', "\\*")
+}
+
+/// Split `kind:` filters from the words; None when there is nothing to
+/// search (words under [`MIN_CHARS`] and no kind).
+pub fn parse(query: &str) -> Option<FileQuery> {
     let q = nfc(query.trim());
-    if q.chars().count() < MIN_CHARS {
+    let mut words = vec![];
+    let mut kinds = vec![];
+    for w in q.split_whitespace() {
+        let kind = w.strip_prefix("kind:").or_else(|| w.strip_prefix("종류:"));
+        match kind {
+            // Still being typed.
+            Some("") => {}
+            Some(k) => {
+                let k = k.to_lowercase();
+                let types = KINDS.iter().find(|(names, _)| names.contains(&k.as_str())).map(|(_, types)| *types);
+                kinds.push(match types {
+                    Some(types) => types
+                        .iter()
+                        .map(|t| format!("kMDItemContentTypeTree == \"{t}\""))
+                        .collect::<Vec<_>>()
+                        .join(" || "),
+                    // Anything else is taken as an extension.
+                    None => format!("kMDItemFSName == \"*.{}\"c", escape(&k)),
+                });
+            }
+            _ => words.push(w.to_string()),
+        }
+    }
+    let chars: usize = words.iter().map(|w| w.chars().count()).sum::<usize>() + words.len().saturating_sub(1);
+    if kinds.is_empty() && chars < MIN_CHARS {
         return None;
     }
-    let escape = |w: &str| w.replace('\\', "\\\\").replace('"', "\\\"").replace('*', "\\*");
-    let terms: Vec<String> = q
-        .split_whitespace()
-        .map(|w| {
-            if has_hangul(w) {
-                format!("kMDItemDisplayName == \"*{}*\"c", escape(w))
-            } else {
-                format!("kMDItemDisplayName == \"{}*\"cdw", escape(w))
-            }
-        })
-        .collect();
-    Some(format!("({}) && kMDItemContentType != \"com.apple.application-bundle\"", terms.join(" && ")))
+    Some(FileQuery { words, kinds })
+}
+
+impl FileQuery {
+    fn with(&self, attribute: &str, word_terms: bool) -> String {
+        let mut terms: Vec<String> = if word_terms {
+            self.words
+                .iter()
+                .map(|w| {
+                    if has_hangul(w) {
+                        format!("{attribute} == \"*{}*\"c", escape(w))
+                    } else {
+                        format!("{attribute} == \"{}*\"cdw", escape(w))
+                    }
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        if !self.kinds.is_empty() {
+            terms.push(format!("({})", self.kinds.join(" || ")));
+        }
+        terms.push("kMDItemContentType != \"com.apple.application-bundle\"".into());
+        terms.iter().map(|t| format!("({t})")).collect::<Vec<_>>().join(" && ")
+    }
+
+    /// Files whose name matches every word (and a kind, if given).
+    pub fn by_name(&self) -> String {
+        self.with("kMDItemDisplayName", true)
+    }
+
+    /// Files whose contents match every word: only for a query of at least
+    /// [`CONTENT_MIN_CHARS`] (shorter words match too much text).
+    pub fn by_content(&self) -> Option<String> {
+        let chars: usize = self.words.iter().map(|w| w.chars().count()).sum();
+        (chars >= CONTENT_MIN_CHARS).then(|| self.with("kMDItemTextContent", true))
+    }
+
+    /// The words, without the filters (for ranking names).
+    pub fn text(&self) -> String {
+        self.words.join(" ")
+    }
+}
+
+/// The Spotlight query for file names, or None when it is too short.
+pub fn spotlight_query(query: &str) -> Option<String> {
+    parse(query).map(|q| q.by_name())
 }
 
 #[derive(Debug, PartialEq)]
@@ -131,6 +231,13 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Up to 120 for a file used today, halving every 14 days.
+fn recency(hit: &Hit, now: i64) -> u32 {
+    let used = hit.last_used.or(hit.modified.map(|m| m - 30 * 86_400)).unwrap_or(0);
+    let days = (now - used).max(0) as f64 / 86_400.;
+    (120. * 0.5f64.powf(days / 14.)) as u32
+}
+
 /// Rank hits: name match, plus recency of use (or of change).
 pub fn rank(hits: Vec<Hit>, query: &str) -> Vec<Item> {
     let mut q = Query::new(query);
@@ -139,11 +246,8 @@ pub fn rank(hits: Vec<Hit>, query: &str) -> Vec<Item> {
         .into_iter()
         .filter_map(|hit| {
             let name = nfc(&hit.path.file_name()?.to_string_lossy());
-            let base = q.score(&name).unwrap_or(10);
-            let used = hit.last_used.or(hit.modified.map(|m| m - 30 * 86_400)).unwrap_or(0);
-            let days = (now - used).max(0) as f64 / 86_400.;
-            let recency = (120. * 0.5f64.powf(days / 14.)) as u32;
-            Some((base + recency, hit))
+            let base = if q.is_empty() { 10 } else { q.score(&name).unwrap_or(10) };
+            Some((base + recency(&hit, now), hit))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0));
@@ -180,7 +284,8 @@ fn icon_key(path: &Path, content_type: &str) -> String {
 
 /// Search (blocking; run it off the main thread). Stops an older search.
 pub fn search(query: &str) -> Vec<Item> {
-    let Some(spotlight) = spotlight_query(query) else { return vec![] };
+    let Some(fq) = parse(query) else { return vec![] };
+    let spotlight = fq.by_name();
     let root = root();
     let t = std::time::Instant::now();
     // mdfind's output is in no particular order, and a short query can match
@@ -196,15 +301,55 @@ pub fn search(query: &str) -> Vec<Item> {
         }
     }
     let found = hits.len();
-    let items = rank(hits, query);
+    let items = rank(hits, &fq.text());
     // Counts only: file names stay out of the log.
     crate::log!("files: {found} found, {} shown in {} ms", items.len(), t.elapsed().as_millis());
-    for item in &items {
+    ensure_icons(&items);
+    items
+}
+
+/// Files whose contents match, other than `shown` (blocking). Ranked by how
+/// recently they were used; they go below the name matches.
+pub fn search_contents(query: &str, shown: &[Item]) -> Vec<Item> {
+    let Some(spotlight) = parse(query).and_then(|fq| fq.by_content()) else { return vec![] };
+    let root = root();
+    let t = std::time::Instant::now();
+    let recent = format!("({spotlight}) && kMDItemLastUsedDate >= $time.today(-90)");
+    let mut hits = run_mdfind(&recent, &root, MAX_LINES / 4);
+    if hits.len() < MAX_CONTENT_RESULTS * 4 {
+        for hit in run_mdfind(&spotlight, &root, MAX_LINES / 4) {
+            if !hits.iter().any(|h| h.path == hit.path) {
+                hits.push(hit);
+            }
+        }
+    }
+    let shown: Vec<&Action> = shown.iter().map(|i| &i.action).collect();
+    hits.retain(|h| !shown.contains(&&Action::Open(h.path.clone())));
+    let found = hits.len();
+    let now = now();
+    let mut scored: Vec<(u32, Hit)> = hits.into_iter().map(|hit| (recency(&hit, now), hit)).collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let items: Vec<Item> = scored
+        .into_iter()
+        .take(MAX_CONTENT_RESULTS)
+        .map(|(score, hit)| {
+            let mut item = item(&hit.path, &hit.content_type, score);
+            item.tier = Tier::FileContents;
+            item.subtitle = format!("Contents match · {}", item.subtitle);
+            item
+        })
+        .collect();
+    crate::log!("file contents: {found} found, {} shown in {} ms", items.len(), t.elapsed().as_millis());
+    ensure_icons(&items);
+    items
+}
+
+fn ensure_icons(items: &[Item]) {
+    for item in items {
         if let Some(Icon::FileType(key)) = &item.icon {
             crate::icons::ensure_type(key);
         }
     }
-    items
 }
 
 /// One mdfind run, at most `limit` lines, outside the skipped folders.
@@ -274,10 +419,28 @@ mod tests {
     fn query_forms() {
         assert_eq!(spotlight_query("a"), None);
         let q = spotlight_query("quart report").unwrap();
-        assert!(q.contains(r#"kMDItemDisplayName == "quart*"cdw && kMDItemDisplayName == "report*"cdw"#), "{q}");
+        assert!(q.contains(r#"(kMDItemDisplayName == "quart*"cdw) && (kMDItemDisplayName == "report*"cdw)"#), "{q}");
         let k = spotlight_query("보고 draft").unwrap();
         assert!(k.contains(r#"kMDItemDisplayName == "*보고*"c"#), "{k}");
         assert!(spotlight_query(r#"a"b*"#).unwrap().contains(r#"a\"b\*"#));
+    }
+
+    #[test]
+    fn kinds_and_contents() {
+        // A kind alone lists that kind; words are matched in names, and in
+        // contents from three characters.
+        let fq = parse("kind:pdf").unwrap();
+        assert!(fq.words.is_empty());
+        assert!(fq.by_name().contains(r#"kMDItemContentTypeTree == "com.adobe.pdf""#), "{}", fq.by_name());
+        assert_eq!(fq.by_content(), None);
+        let fq = parse("budget 종류:사진").unwrap();
+        assert_eq!(fq.words, ["budget"]);
+        assert!(fq.by_name().contains("public.image"));
+        assert!(fq.by_content().unwrap().contains(r#"kMDItemTextContent == "budget*"cdw"#));
+        assert_eq!(parse("ab").unwrap().by_content(), None);
+        // An unknown kind is an extension.
+        assert!(parse("kind:heic").unwrap().by_name().contains(r#"kMDItemFSName == "*.heic"c"#));
+        assert_eq!(parse("kind:"), None);
     }
 
     #[test]

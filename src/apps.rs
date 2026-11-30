@@ -65,6 +65,33 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The app folders and their modification times, hashed: adding, removing
+/// or replacing an app changes its folder's time. Cheap (no app is opened),
+/// so it can be checked every few seconds.
+pub fn fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn visit(dir: &Path, depth: usize, h: &mut std::collections::hash_map::DefaultHasher) {
+        let Ok(meta) = std::fs::metadata(dir) else { return };
+        dir.hash(h);
+        meta.modified().ok().hash(h);
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if depth < MAX_DEPTH
+                && path.extension().is_none_or(|e| e != "app")
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                visit(&path, depth + 1, h);
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for root in roots() {
+        visit(&root, 0, &mut h);
+    }
+    h.finish()
+}
+
 fn file_stem(path: &Path) -> String {
     nfc(&path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
 }

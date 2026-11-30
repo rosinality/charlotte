@@ -52,6 +52,8 @@ pub enum Action {
     TypeKeyword(String),
     /// Open an app by bundle id.
     OpenBundle(String),
+    /// A System Settings page, by its extension's bundle id.
+    SettingsPane(String),
 }
 
 impl Action {
@@ -60,6 +62,7 @@ impl Action {
         match self {
             Action::Open(path) => Some(format!("open:{}", path.display())),
             Action::Mode(id) => Some(format!("mode:{id}")),
+            Action::SettingsPane(id) => Some(format!("settings:{id}")),
             _ => None,
         }
     }
@@ -103,6 +106,8 @@ pub enum Tier {
     Main,
     /// Files and folders (arrive a moment later).
     Files,
+    /// Files whose contents match (after the name matches).
+    FileContents,
     /// A dictionary definition (arrives a moment later).
     Dictionary,
     /// Saved results.
@@ -193,6 +198,7 @@ pub fn run(action: &Action) -> std::io::Result<()> {
             std::thread::spawn(move || child.wait());
             Ok(())
         }
+        Action::SettingsPane(id) => open(std::ffi::OsStr::new(&format!("x-apple.systempreferences:{id}"))),
         Action::OpenBundle(id) => {
             let mut child = std::process::Command::new("/usr/bin/open").args(["-b", id]).spawn()?;
             std::thread::spawn(move || child.wait());
