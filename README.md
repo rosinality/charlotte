@@ -74,6 +74,25 @@ text that already has a saved result in that mode shows the saved result.
 **Commands** in search: the modes, Settings, History, Use Dark / Light Appearance, Follow System Appearance (saved to config.toml), Open
 Charlotte at Login (a LaunchAgent; only when running as Charlotte.app), and Quit Charlotte.
 
+## Other apps (providers)
+
+Other apps can add their rows to the panel: type an app's keyword and a space
+("pw github" for lisette). Each app carries out its own actions (copying a
+password never passes through Charlotte), and both sides check the other's
+code signature on every connection. The protocol, the `charlotte-provider`
+crate (`provider/`), a mock provider and `charlotte --check-provider <name>`
+are described in [docs/providers.md](docs/providers.md). Turn a provider off
+or change its keyword in `config.toml`:
+
+```toml
+[providers.lisette]
+enabled = true
+keyword = "pw"
+```
+
+Charlotte.app is signed with the hardened runtime, so a provider that trusts
+its signature is talking to Charlotte's own code.
+
 ## Setup
 
 - **Accessibility:** on first launch, allow Charlotte under System Settings › Privacy & Security ›

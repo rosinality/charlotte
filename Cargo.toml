@@ -5,7 +5,11 @@ edition = "2021"
 description = "One quick-access window for macOS: launch apps, and later ask outil, louise, lisette and liane"
 publish = false
 
+[workspace]
+members = [".", "provider"]
+
 [dependencies]
+charlotte-provider = { path = "provider" }
 # GPUI comes through GPUI Kit (same pin as liane); main.rs aliases it as `gpui`.
 gpui-kit = { version = "0.10", default-features = false, features = ["component", "assets"] }
 global-hotkey = "0.10"

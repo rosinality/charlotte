@@ -36,6 +36,8 @@ const WIDTH: f32 = 680.;
 const HEIGHT: f32 = 460.;
 const ROW_HEIGHT: f32 = 44.;
 const MAX_RESULTS: usize = 50;
+/// How long the panel stays up without the focus while a provider unlocks.
+const HOLD_OPEN: Duration = Duration::from_secs(60);
 
 pub fn bind_keys(cx: &mut App) {
     // The field keeps ↑ ↓ and Esc for itself; bindings for the field inside
@@ -146,6 +148,7 @@ pub fn toggle(opened: Opened, cx: &mut App) {
 fn close(restore: bool, cx: &mut App) {
     let Some(open) = current(cx) else { return };
     crate::files::cancel();
+    crate::providers::disconnect_all();
     cx.set_global(PanelWindow(None));
     // Closing from inside the window's own update would fail; do it fresh.
     cx.spawn(async move |cx| {
@@ -208,6 +211,7 @@ fn open(opened: Opened, cx: &mut App) {
     let previous = opened.frontmost.as_ref().map(|(_, pid)| *pid);
     let quiet = std::env::var_os("CHARLOTTE_QUIET").is_some();
     let config = cx.global::<ConfigStore>().0.clone();
+    crate::providers::refresh(&config);
     // Never opaque: the corners outside the rounded panel are see-through.
     let background =
         if config.blur && config.panel_opacity() < 1.0 { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Transparent };
@@ -404,6 +408,11 @@ pub struct Panel {
     armed: Option<Action>,
     /// Moved with ↑ ↓ since the last keystroke (late results then keep it).
     selection_moved: bool,
+    /// The provider whose rows are shown ("pw …"), by name.
+    provider: Option<String>,
+    /// A provider is unlocking (its Touch ID sheet takes the focus): don't
+    /// close on losing it, until then.
+    hold_open: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -449,7 +458,8 @@ impl Panel {
                 log!("panel window active: {active}");
                 // Close only on active -> inactive, never while it is opening.
                 // Focus went to another app (a click elsewhere): leave it there.
-                if this.was_active && !active {
+                let holding = this.hold_open.is_some_and(|t| t.elapsed() < HOLD_OPEN);
+                if this.was_active && !active && !holding {
                     this.dismiss(false, window, cx);
                 }
                 this.was_active = active;
@@ -478,8 +488,11 @@ impl Panel {
             menu: None,
             armed: None,
             selection_moved: false,
+            provider: None,
+            hold_open: None,
             _subscriptions: subscriptions,
         };
+        this.listen_providers(window, cx);
         match &opened.intent {
             Intent::Mode(id) => this.show_mode(id, opened.selection.clone(), true, window, cx),
             Intent::Search | Intent::Actions | Intent::Clipboard => {
@@ -572,7 +585,22 @@ impl Panel {
                 }
                 None => vec![],
             },
-            None => source::search(&self.sources, &self.query, MAX_RESULTS, &cx.global::<UsageStore>().0),
+            None => match crate::providers::route(&self.query) {
+                // "pw github": only that app's rows. The last ones stay until
+                // the new ones come, so typing doesn't flicker.
+                Some((provider, query)) => {
+                    let name = provider.manifest.name.clone();
+                    let keep = self.provider.as_ref() == Some(&name);
+                    self.provider = Some(name);
+                    let items = if keep { std::mem::take(&mut self.items) } else { vec![] };
+                    self.start_provider(provider, query, cx);
+                    items
+                }
+                None => {
+                    self.provider = None;
+                    source::search(&self.sources, &self.query, MAX_RESULTS, &cx.global::<UsageStore>().0)
+                }
+            },
         };
         self.selected = 0;
         self.selection_moved = false;
@@ -582,7 +610,7 @@ impl Panel {
         self.rows_logged = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         log!("filter: {} chars, {} items in {} us", self.query.chars().count(), self.items.len(), t.elapsed().as_micros());
-        if self.actions.is_none() && !self.clipboard {
+        if self.actions.is_none() && !self.clipboard && self.provider.is_none() {
             self.start_late(cx);
         }
         // Screenshots: open the ⌘K menu on the first row of the test query.
@@ -764,10 +792,15 @@ impl Panel {
         if !self.put_clip(id, cx) {
             return;
         }
+        self.paste_into_previous(window, cx);
+    }
+
+    /// Close, give focus back and paste (⌘V) what is on the clipboard.
+    fn paste_into_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let previous = current(cx).and_then(|o| o.previous).filter(|&pid| pid != std::process::id() as i32);
         self.dismiss(false, window, cx);
         let Some(pid) = previous.filter(|_| crate::selection::is_trusted()) else {
-            log!("clipboard: copied (no app to paste into, or no Accessibility)");
+            log!("paste: copied (no app to paste into, or no Accessibility)");
             return;
         };
         cx.spawn(async move |_, cx| {
@@ -776,9 +809,145 @@ impl Panel {
             crate::activate_pid(pid);
             timer(150).await;
             crate::selection::send_paste();
-            log!("clipboard: pasted into pid {pid}");
+            log!("paste: pasted into pid {pid}");
         })
         .detach();
+    }
+
+    /// Search a provider off the main thread; its rows replace the list.
+    fn start_provider(&mut self, provider: crate::providers::Provider, query: String, cx: &mut Context<Self>) {
+        const PAUSE: Duration = Duration::from_millis(30);
+        self.late_generation += 1;
+        let generation = self.late_generation;
+        self.late_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            if this.read_with(cx, |this, _| this.late_generation != generation).unwrap_or(true) {
+                return;
+            }
+            let items = cx.background_spawn(async move { crate::providers::search(&provider, &query) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.late_generation != generation {
+                    return;
+                }
+                let selected = this.items.get(this.selected).map(|i| i.action.clone()).filter(|_| this.selection_moved);
+                let same_row = |a: &Action, b: &Action| match (a, b) {
+                    (Action::Provider(a), Action::Provider(b)) => a.row == b.row,
+                    _ => false,
+                };
+                this.items = items;
+                this.selected = selected
+                    .and_then(|s| this.items.iter().position(|i| same_row(&i.action, &s)))
+                    .unwrap_or(0);
+                this.late_pending = false;
+                this.rows_logged = None;
+                // ↩ typed before the rows came: run the fresh first row, never
+                // a row left from the query before.
+                if std::mem::take(&mut this.confirm_after_late)
+                    && matches!(this.items.get(this.selected).map(|i| &i.action), Some(Action::Provider(_)))
+                {
+                    this.confirm_later(cx);
+                }
+                // Screenshots: the ⌘K menu on the first row.
+                if std::env::var_os("CHARLOTTE_MENU").is_some() {
+                    if let Some(item) = this.items.first() {
+                        this.menu = Some(Menu { title: item.title.clone(), entries: menu_entries(item), selected: 0 });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A provider's status changed (its vault locked, or an unlock ended):
+    /// drop its rows and search again.
+    fn listen_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rx = crate::providers::listen();
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(name) = rx.next().await {
+                let alive = handle.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        let held = this.hold_open.take().is_some();
+                        if this.provider.as_deref() == Some(name.as_str()) {
+                            this.items.clear();
+                            this.refilter(cx);
+                        }
+                        if held {
+                            // Back from the unlock sheet.
+                            cx.activate(true);
+                            window.activate_window();
+                        }
+                    })
+                });
+                if !matches!(alive, Ok(Ok(()))) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Ask the provider to carry out an action, then do what it says.
+    fn run_provider(&mut self, a: crate::providers::ProviderAction, window: &mut Window, cx: &mut Context<Self>) {
+        log!("run {}", Action::Provider(a.clone()).log_label());
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    // What the provider copies isn't clipboard history (it
+                    // writes the clipboard before it answers).
+                    let quiet = crate::clipboard::Quiet::start();
+                    let result = crate::providers::run(&a);
+                    crate::clipboard_seen(crate::clipboard::change_count());
+                    drop(quiet);
+                    result
+                })
+                .await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.after_provider(result, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn after_provider(&mut self, result: Result<charlotte_provider::Then, String>, window: &mut Window, cx: &mut Context<Self>) {
+        use charlotte_provider::Then;
+        match result {
+            Ok(Then::Close) => self.dismiss(true, window, cx),
+            Ok(Then::Paste) => self.paste_into_previous(window, cx),
+            Ok(Then::Hide) => self.dismiss(false, window, cx),
+            Ok(Then::Refresh) => {
+                self.hold_open = Some(Instant::now());
+                self.items.clear();
+                self.refilter(cx);
+            }
+            Ok(Then::Stay) => {}
+            Err(message) => {
+                log!("provider action failed: {message}");
+                if let Some(row) = self.items.get_mut(self.selected) {
+                    row.subtitle = format!("Couldn't: {message}");
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// A provider row's own shortcut (⌘U: Copy Username).
+    fn provider_shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return;
+        }
+        let Some(Action::Provider(a)) = self.items.get(self.selected).map(|i| &i.action) else { return };
+        let Some(x) = a.actions.iter().find(|x| x.shortcut.as_deref().is_some_and(|s| shortcut_matches(s, &event.keystroke)))
+        else {
+            return;
+        };
+        let action = a.with_action(&x.id);
+        cx.stop_propagation();
+        self.run_provider(action, window, cx);
     }
 
     /// Run an action from the ⌘K menu (no usage counted, no confirmation).
@@ -799,6 +968,7 @@ impl Panel {
                 self.put_clip(id, cx);
                 self.dismiss(true, window, cx);
             }
+            Action::Provider(a) => self.run_provider(a.clone(), window, cx),
             Action::ClipDelete(id) => {
                 if let Some(store) = cx.try_global::<crate::ClipboardStore>().map(|s| s.0.clone()) {
                     store.delete(id);
@@ -860,7 +1030,11 @@ impl Panel {
             .detach();
             return;
         }
-        log!("run {:?} ({:?})", item.title, item.action);
+        if self.provider.is_some() && self.late_pending {
+            self.confirm_after_late = true;
+            return;
+        }
+        log!("run {}", item.action.log_label());
         // Empty Trash: the first ↩ asks, the second runs.
         if let Action::System(command) = &item.action {
             if command.confirms() && self.armed.as_ref() != Some(&item.action) {
@@ -894,6 +1068,11 @@ impl Panel {
                 cx.notify();
             }
             Action::Clip(id) => self.paste_clip(id, window, cx),
+            Action::Provider(a) => self.run_provider(a.clone(), window, cx),
+            Action::TypeKeyword(keyword) => {
+                let value = format!("{keyword} ");
+                self.input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
             Action::OpenClipboard => {
                 self.clipboard = true;
                 self.actions = None;
@@ -984,18 +1163,22 @@ impl Panel {
     fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let count = self.items.len();
-        let status = (!self.query.trim().is_empty() && count == 0).then_some("Nothing found");
+        let waiting = self.provider.is_some() && self.late_pending;
+        let status = (!self.query.trim().is_empty() && count == 0).then_some(if waiting { "Searching…" } else { "Nothing found" });
         // Selection actions: what they work on.
         let subject = self.actions.as_ref().map(|(text, _)| match text {
             Some(text) => format!("“{}”", text.trim().chars().take(120).collect::<String>().replace('\n', " ")),
             None => "No text selected".into(),
         });
+        // Searching one app ("pw …"): which.
+        let subject = subject.or_else(|| self.provider.as_deref().and_then(crate::providers::title).map(|t| format!("Searching {t}")));
         div()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::on_dismiss))
             .on_action(cx.listener(Self::toggle_menu))
+            .capture_key_down(cx.listener(Self::provider_shortcut))
             .relative()
             .size_full()
             .flex()
@@ -1058,13 +1241,27 @@ impl Panel {
             Some(Action::Copy(_)) => "Copy",
             Some(Action::Open(p)) if p.extension().is_some_and(|e| e == "app") => "Open",
             Some(Action::Open(_)) => "Open",
-            Some(Action::OpenUrl(_)) => "Open",
+            Some(Action::OpenUrl(_)) | Some(Action::OpenBundle(_)) => "Open",
             Some(_) => "Run",
             None => "",
         };
         let reveal = matches!(item.map(|i| &i.action), Some(Action::Open(_)));
+        let shortcuts: Vec<(String, String)> = match item.map(|i| &i.action) {
+            Some(Action::Provider(a)) => a
+                .actions
+                .iter()
+                .filter_map(|x| x.shortcut.as_ref().map(|s| (shortcut_label(s), x.title.clone())))
+                .take(2)
+                .collect(),
+            _ => vec![],
+        };
         let clip = matches!(item.map(|i| &i.action), Some(Action::Clip(_)));
         let primary = if clip { "Paste" } else { primary };
+        let provider = match item.map(|i| &i.action) {
+            Some(Action::Provider(a)) => Some(a.title().to_string()),
+            _ => None,
+        };
+        let primary = provider.as_deref().unwrap_or(primary);
         let hint = |keys: &str, what: &str| {
             div().flex().gap_1().child(div().text_color(theme.foreground).child(keys.to_string())).child(what.to_string())
         };
@@ -1080,6 +1277,7 @@ impl Panel {
             .when(item.is_some(), |d| d.child(hint("↩", primary)))
             .when(reveal, |d| d.child(hint("⌘↩", "Show in Finder")))
             .when(clip, |d| d.child(hint("⌘↩", "Copy")))
+            .children(shortcuts.iter().map(|(keys, what)| hint(keys, what)))
             .when(item.is_some(), |d| d.child(hint("⌘K", "Actions")))
             .into_any_element()
     }
@@ -1168,6 +1366,19 @@ fn menu_entries(item: &Item) -> Vec<MenuEntry> {
             }
         }
         Action::OpenUrl(url) => entries.push(entry("Copy Link", Action::Copy(url.clone()))),
+        Action::Provider(a) => {
+            entries = a
+                .actions
+                .iter()
+                .map(|x| {
+                    let title = match &x.shortcut {
+                        Some(keys) => format!("{}    {}", x.title, shortcut_label(keys)),
+                        None => x.title.clone(),
+                    };
+                    entry(&title, Action::Provider(a.with_action(&x.id)))
+                })
+                .collect();
+        }
         Action::AppOp(pid, AppOp::Quit) => {
             entries.push(entry("Force Quit", Action::AppOp(*pid, AppOp::ForceQuit)));
             entries.push(entry("Hide", Action::AppOp(*pid, AppOp::Hide)));
@@ -1185,6 +1396,36 @@ fn menu_entries(item: &Item) -> Vec<MenuEntry> {
         _ => {}
     }
     entries
+}
+
+/// "cmd+u" against a key press. A shortcut needs ⌘, ⌃ or ⌥, so plain keys
+/// still type.
+fn shortcut_matches(shortcut: &str, keystroke: &Keystroke) -> bool {
+    let parts: Vec<String> = shortcut.split('+').map(|p| p.trim().to_lowercase()).collect();
+    let Some((key, mods)) = parts.split_last() else { return false };
+    let has = |names: &[&str]| mods.iter().any(|m| names.contains(&m.as_str()));
+    let (cmd, ctrl, alt, shift) = (has(&["cmd", "command"]), has(&["ctrl", "control"]), has(&["alt", "opt", "option"]), has(&["shift"]));
+    let m = &keystroke.modifiers;
+    (cmd || ctrl || alt)
+        && m.platform == cmd
+        && m.control == ctrl
+        && m.alt == alt
+        && m.shift == shift
+        && keystroke.key.eq_ignore_ascii_case(key)
+}
+
+/// "cmd+shift+u" → "⌘⇧U".
+fn shortcut_label(shortcut: &str) -> String {
+    shortcut
+        .split('+')
+        .map(|p| match p.trim().to_lowercase().as_str() {
+            "cmd" | "command" => "⌘".to_string(),
+            "ctrl" | "control" => "⌃".to_string(),
+            "alt" | "opt" | "option" => "⌥".to_string(),
+            "shift" => "⇧".to_string(),
+            key => key.to_uppercase(),
+        })
+        .collect()
 }
 
 impl Render for Panel {

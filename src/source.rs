@@ -43,6 +43,12 @@ pub enum Action {
     ClipCopy(String),
     ClipDelete(String),
     ClipClear,
+    /// Another app's row (src/providers.rs): the app carries it out.
+    Provider(crate::providers::ProviderAction),
+    /// Put a provider's keyword in the field ("pw ").
+    TypeKeyword(String),
+    /// Open an app by bundle id.
+    OpenBundle(String),
 }
 
 impl Action {
@@ -52,6 +58,22 @@ impl Action {
             Action::Open(path) => Some(format!("open:{}", path.display())),
             Action::Mode(id) => Some(format!("mode:{id}")),
             _ => None,
+        }
+    }
+
+    /// For the log: what kind of row, never its file path or another app's
+    /// data.
+    pub fn log_label(&self) -> String {
+        match self {
+            Action::Open(path) if path.extension().is_some_and(|e| e == "app") => format!("open {}", path.display()),
+            Action::Open(_) => "open a file".into(),
+            Action::Reveal(_) | Action::QuickLook(_) => "a file".into(),
+            Action::Saved { mode, .. } => format!("saved {mode}"),
+            Action::Copy(_) => "copy".into(),
+            Action::OpenUrl(_) => "open a URL".into(),
+            Action::Clip(_) | Action::ClipCopy(_) | Action::ClipDelete(_) => "a clipboard entry".into(),
+            Action::Provider(p) => format!("{} action {}", p.provider, p.action),
+            other => format!("{other:?}"),
         }
     }
 }
@@ -165,6 +187,11 @@ pub fn run(action: &Action) -> std::io::Result<()> {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()?;
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
+        Action::OpenBundle(id) => {
+            let mut child = std::process::Command::new("/usr/bin/open").args(["-b", id]).spawn()?;
             std::thread::spawn(move || child.wait());
             Ok(())
         }

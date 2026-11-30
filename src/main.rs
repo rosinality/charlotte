@@ -31,6 +31,8 @@ mod login;
 mod log;
 mod matcher;
 mod panel;
+mod provider_check;
+mod providers;
 mod selection;
 mod settings_window;
 mod source;
@@ -133,6 +135,7 @@ pub fn rebuild_sources(cx: &mut App) {
         Arc::new(system::Commands),
         Arc::new(system::QuitApps),
         Arc::new(saved),
+        Arc::new(providers::Commands),
     ];
     cx.set_global(panel::Sources(Arc::new(sources)));
 }
@@ -142,6 +145,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--clip-image") {
         std::process::exit(clipboard::save_image_child(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("--check-provider") {
+        std::process::exit(provider_check::main(&args[2..]));
     }
     log::init();
     log!("charlotte starting (pid {})", std::process::id());

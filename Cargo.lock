@@ -810,6 +810,7 @@ dependencies = [
 name = "charlotte"
 version = "0.1.0"
 dependencies = [
+ "charlotte-provider",
  "dirs 6.0.0",
  "futures",
  "global-hotkey",
@@ -829,6 +830,14 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "charlotte-provider"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

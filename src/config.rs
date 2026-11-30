@@ -39,6 +39,22 @@ pub struct Config {
     /// Bundle ids whose copies are never kept (password managers and the
     /// like; most also mark their copies concealed, which is skipped anyway).
     pub clipboard_ignore_apps: Vec<String>,
+    /// Other apps' rows (lisette, …), by provider name: on or off, and the
+    /// keyword that searches them (else the app's own).
+    pub providers: std::collections::BTreeMap<String, ProviderSettings>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderSettings {
+    pub enabled: bool,
+    pub keyword: Option<String>,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self { enabled: true, keyword: None }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,6 +150,7 @@ impl Default for Config {
                 "com.apple.keychainaccess".into(),
                 "com.apple.Passwords".into(),
             ],
+            providers: Default::default(),
             modes: vec![
                 Mode {
                     id: "translate".into(),

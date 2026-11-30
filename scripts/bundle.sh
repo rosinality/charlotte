@@ -43,7 +43,23 @@ if [[ -z "$IDENTITY" ]]; then
     echo "warning: no Apple Development certificate found; signing ad hoc." >&2
     IDENTITY="-"
 fi
-codesign --force --sign "$IDENTITY" --identifier "$ID" "$APP"
+# Hardened runtime: no injected libraries (DYLD_INSERT_LIBRARIES) or
+# debugger attach, so a provider that trusts this signature (lisette) is
+# talking to Charlotte's own code.
+ENTITLEMENTS="$(mktemp -t charlotte-entitlements)"
+cat > "$ENTITLEMENTS" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>com.apple.security.automation.apple-events</key><true/>
+</dict></plist>
+XML
+if [[ "$IDENTITY" == "-" ]]; then
+    codesign --force --sign - --identifier "$ID" "$APP"
+else
+    codesign --force --sign "$IDENTITY" --identifier "$ID" --options runtime --entitlements "$ENTITLEMENTS" "$APP"
+fi
+rm -f "$ENTITLEMENTS"
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
