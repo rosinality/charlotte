@@ -107,7 +107,10 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
         let result = spec
             .parse::<HotKey>()
             .map_err(|e| format!("not a hotkey: {e}"))
-            .and_then(|h| hk.manager.register(h).map(|_| h).map_err(|e| e.to_string()));
+            .and_then(|h| hk.manager.register(h).map(|_| h).map_err(|e| match e {
+                    global_hotkey::Error::AlreadyRegistered(_) => "another app already uses it".to_string(),
+                    e => e.to_string(),
+                }));
         match result {
             Ok(hotkey) => {
                 if let Some(old) = hk.registered.remove(&intent) {
