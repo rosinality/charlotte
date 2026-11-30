@@ -55,7 +55,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// What a hotkey asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Intent {
     Search,
     /// A mode, by id, on the selected text.
@@ -100,7 +100,7 @@ struct OpenPanel {
 struct PanelWindow(Option<OpenPanel>);
 impl Global for PanelWindow {}
 
-pub struct Sources(pub Arc<Vec<Box<dyn Source>>>);
+pub struct Sources(pub Arc<Vec<Arc<dyn Source>>>);
 impl Global for Sources {}
 
 fn current(cx: &App) -> Option<OpenPanel> {
@@ -351,7 +351,7 @@ enum Screen {
 
 pub struct Panel {
     input: Entity<InputState>,
-    sources: Arc<Vec<Box<dyn Source>>>,
+    sources: Arc<Vec<Arc<dyn Source>>>,
     /// Selection actions: the selected text and what can be done with it.
     actions: Option<(Option<String>, Vec<Item>)>,
     items: Vec<Item>,
@@ -368,7 +368,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    fn new(sources: Arc<Vec<Box<dyn Source>>>, opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(sources: Arc<Vec<Arc<dyn Source>>>, opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = match opened.intent {
             Intent::Actions => "Do what with the selection?",
             _ => "Search apps, commands and saved results",
@@ -561,10 +561,8 @@ impl Panel {
             Action::Saved { mode, input } => self.show_mode(mode, Some(input.clone()), false, window, cx),
             Action::Quit => cx.quit(),
             Action::SetAppearance(value) => {
-                let mut config = (*cx.global::<ConfigStore>().0).clone();
-                config.appearance = value.clone();
-                cx.set_global(ConfigStore(Arc::new(config)));
-                crate::config::save_setting("appearance", &format!("{value:?}"));
+                let value = value.clone();
+                crate::live::update(cx, |c| c.appearance = value);
                 apply_appearance(window, cx);
                 cx.notify();
             }

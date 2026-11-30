@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Opens the search panel.
@@ -23,7 +23,7 @@ pub struct Config {
     /// "system" (follow macOS), "light" or "dark".
     pub appearance: String,
     /// The panel's background opacity, 0.5 (see-through) to 1.0 (solid).
-    pub opacity: f32,
+    pub opacity: f64,
     /// Blur what is behind the panel (shows when `opacity` is below 1).
     pub blur: bool,
     pub modes: Vec<Mode>,
@@ -118,97 +118,74 @@ impl Default for Config {
     }
 }
 
-/// Write settings added in later versions into an older config.toml, at the
-/// top with their defaults, so they are there to edit (a key written below
-/// the `[[modes]]` tables would belong to the last mode and be ignored).
-fn add_missing_settings(path: &std::path::Path, text: &str) {
-    let Ok(toml::Value::Table(table)) = text.parse::<toml::Value>() else { return };
-    let defaults = Config::default();
-    let wanted: [(&str, String); 4] = [
-        ("actions_hotkey", format!("{:?}", defaults.actions_hotkey.unwrap_or_default())),
-        ("appearance", format!("{:?}", defaults.appearance)),
-        ("opacity", format!("{}", defaults.opacity)),
-        ("blur", format!("{}", defaults.blur)),
-    ];
-    for (key, value) in wanted.iter().rev() {
-        if !table.contains_key(*key) {
-            save_setting_in(path, key, value);
-            crate::log!("config: added {key} = {value}");
-        }
+/// Parse config.toml's text. With no modes, the default modes.
+pub fn parse(text: &str) -> Result<Config, String> {
+    let mut config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    if config.modes.is_empty() {
+        config.modes = Config::default().modes;
     }
+    Ok(config)
 }
 
-/// Change one top-level setting in config.toml in place (keeping the rest of
-/// the file as written), or add it at the top.
-pub fn save_setting(key: &str, value: &str) {
-    save_setting_in(&path(), key, value);
-}
-
-fn save_setting_in(path: &std::path::Path, key: &str, value: &str) {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let line = format!("{key} = {value}");
-    let mut found = false;
-    let mut out: Vec<String> = Vec::new();
-    let mut in_table = false;
-    for l in text.lines() {
-        if l.trim_start().starts_with('[') {
-            in_table = true;
+/// Write the whole config (atomically).
+fn write(config: &Config) {
+    let path = path();
+    let _ = std::fs::create_dir_all(dir());
+    match toml::to_string_pretty(config) {
+        Ok(text) => {
+            let tmp = path.with_extension("toml.tmp");
+            if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+                crate::log!("could not write {}", path.display());
+            }
         }
-        let is_key = l.split('=').next().is_some_and(|k| k.trim() == key);
-        if !in_table && !found && is_key {
-            out.push(line.clone());
-            found = true;
-        } else {
-            out.push(l.to_string());
-        }
+        Err(e) => crate::log!("could not encode config: {e}"),
     }
-    if !found {
-        out.insert(0, line);
-    }
-    let _ = std::fs::write(path, out.join("\n") + "\n");
 }
 
 pub fn dir() -> PathBuf {
     dirs::home_dir().unwrap_or_default().join("Library/Application Support/charlotte")
 }
 
-fn path() -> PathBuf {
+pub fn path() -> PathBuf {
     dir().join("config.toml")
 }
 
 impl Config {
     /// `opacity`, kept in a range where text stays readable.
     pub fn panel_opacity(&self) -> f32 {
-        self.opacity.clamp(0.5, 1.0)
+        self.opacity.clamp(0.5, 1.0) as f32
     }
 
     /// Read the config, or write the defaults (taking outil's models and
-    /// languages, if it has them) and use those.
-    pub fn load() -> Self {
+    /// languages, if it has them) and use those. The flag says whether the file
+    /// may be saved over: false when it exists but doesn't parse, so a later
+    /// save can't replace the user's modes and prompts with defaults.
+    pub fn load() -> (Self, bool) {
         let path = path();
         match std::fs::read_to_string(&path) {
-            Ok(text) => match toml::from_str::<Config>(&text) {
-                Ok(config) if !config.modes.is_empty() => {
-                    add_missing_settings(&path, &text);
-                    config
+            Ok(text) => match parse(&text) {
+                Ok(config) => {
+                    // Settings added since the file was written: save the whole
+                    // file so they are there to edit.
+                    let missing = text.parse::<toml::Value>().ok().is_some_and(|v| {
+                        ["actions_hotkey", "appearance", "opacity", "blur"].iter().any(|k| v.get(k).is_none())
+                    });
+                    if missing {
+                        write(&config);
+                        crate::log!("config: added the new settings to {}", path.display());
+                    }
+                    (config, true)
                 }
-                Ok(_) => Config { modes: Config::default().modes, ..toml::from_str(&text).unwrap_or_default() },
                 Err(e) => {
-                    crate::log!("config {}: {e}; using defaults", path.display());
-                    Config::default()
+                    crate::log!("config {}: {e}; using defaults, not saving over it", path.display());
+                    (Config::default(), false)
                 }
             },
             Err(_) => {
                 let config = Config::from_outil();
-                let _ = std::fs::create_dir_all(dir());
-                match toml::to_string_pretty(&config) {
-                    Ok(text) => {
-                        let _ = std::fs::write(&path, text);
-                        crate::log!("wrote default config to {}", path.display());
-                    }
-                    Err(e) => crate::log!("could not write config: {e}"),
-                }
-                config
+                write(&config);
+                crate::log!("wrote default config to {}", path.display());
+                (config, true)
             }
         }
     }
@@ -331,29 +308,13 @@ mod tests {
     }
 
     #[test]
-    fn save_setting_edits_in_place() {
-        let path = std::env::temp_dir().join(format!("charlotte-config-{}.toml", std::process::id()));
-        std::fs::write(&path, "# mine\nappearance = \"system\"\n\n[[modes]]\nid = \"x\"\nappearance = \"keep\"\n").unwrap();
-        save_setting_in(&path, "appearance", "\"dark\"");
-        save_setting_in(&path, "opacity", "0.8");
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, "opacity = 0.8\n# mine\nappearance = \"dark\"\n\n[[modes]]\nid = \"x\"\nappearance = \"keep\"\n");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn missing_settings_are_added_at_the_top() {
-        let path = std::env::temp_dir().join(format!("charlotte-missing-{}.toml", std::process::id()));
-        let old = "hotkey = \"cmd+shift+space\"\nopacity = 0.7\n\n[[modes]]\nid = \"x\"\n";
-        std::fs::write(&path, old).unwrap();
-        add_missing_settings(&path, old);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("actions_hotkey = \"ctrl+alt+a\"\nappearance = \"system\"\nblur = true\n"), "{text}");
-        assert!(text.contains("opacity = 0.7\n") && !text.contains("opacity = 0.92"));
-        let parsed: toml::Value = text.parse().unwrap();
-        assert_eq!(parsed["opacity"].as_float(), Some(0.7));
-        assert_eq!(parsed["modes"][0]["id"].as_str(), Some("x"));
-        let _ = std::fs::remove_file(&path);
+    fn older_files_get_defaults_and_opacity_prints_cleanly() {
+        let config = parse("hotkey = \"cmd+shift+space\"\n").unwrap();
+        assert_eq!(config.appearance, "system");
+        assert_eq!(config.modes, Config::default().modes);
+        let text = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(text.contains("opacity = 0.92\n"), "{text}");
+        assert!(parse("hotkey = [").is_err());
     }
 
     #[test]

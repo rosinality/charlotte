@@ -213,16 +213,16 @@ mod tests {
     #[test]
     fn found_by_file_name_and_shown_first() {
         let apps = Apps::scan();
-        let hits = crate::source::search(&[Box::new(apps) as Box<dyn Source>], "safari", 5, &Default::default());
+        let hits = crate::source::search(&[std::sync::Arc::new(apps) as std::sync::Arc<dyn Source>], "safari", 5, &Default::default());
         assert!(hits[0].subtitle.ends_with("Safari.app"), "{:?}", hits[0]);
         let apps = Apps::scan();
-        let hits = crate::source::search(&[Box::new(apps) as Box<dyn Source>], "calculator", 5, &Default::default());
+        let hits = crate::source::search(&[std::sync::Arc::new(apps) as std::sync::Arc<dyn Source>], "calculator", 5, &Default::default());
         assert!(hits[0].subtitle.ends_with("Calculator.app"), "{:?}", hits[0]);
     }
 
     #[test]
     fn found_by_localized_and_alternate_names() {
-        let sources = [Box::new(Apps::scan()) as Box<dyn Source>];
+        let sources = [std::sync::Arc::new(Apps::scan()) as std::sync::Arc<dyn Source>];
         // English name on any system, Korean via Spotlight's alternate names
         // on an English one or its display name on a Korean one.
         for (query, file) in [("계산기", "Calculator.app"), ("사파리", "Safari.app"), ("browser", "Safari.app")] {

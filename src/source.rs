@@ -65,7 +65,7 @@ const RECENT: usize = 8;
 
 /// Ask every source and keep the best `limit` items, best first. Ties keep
 /// the sources' own order. An empty query lists the most used items.
-pub fn search(sources: &[Box<dyn Source>], query: &str, limit: usize, usage: &Usage) -> Vec<Item> {
+pub fn search(sources: &[std::sync::Arc<dyn Source>], query: &str, limit: usize, usage: &Usage) -> Vec<Item> {
     if query.trim().is_empty() {
         return usage.top(RECENT).iter().filter_map(|key| sources.iter().find_map(|s| s.item(key))).collect();
     }
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn empty_query_lists_most_used() {
         let item = |title: &str, action: Action| Item { title: title.into(), subtitle: String::new(), score: 0, action, icon: None };
-        let sources: Vec<Box<dyn Source>> = vec![Box::new(Fixed(vec![
+        let sources: Vec<std::sync::Arc<dyn Source>> = vec![std::sync::Arc::new(Fixed(vec![
             item("Safari", Action::Open("/Applications/Safari.app".into())),
             item("Translate", Action::Mode("translate".into())),
             item("Unused", Action::Open("/Applications/Unused.app".into())),

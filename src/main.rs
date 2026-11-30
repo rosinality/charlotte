@@ -16,7 +16,9 @@ mod command;
 mod config;
 mod diff;
 mod history;
+mod hotkeys;
 mod icons;
+mod live;
 mod llm;
 mod login;
 mod log;
@@ -28,21 +30,30 @@ mod usage;
 
 use futures::StreamExt as _;
 use gpui::*;
+use hotkeys::Press;
 use panel::{Intent, Opened};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A hotkey press, as the handler sees it (before anything changes focus).
-struct Press {
-    at: Instant,
-    intent: Intent,
-    frontmost: Option<(String, i32)>,
+/// The app index, shared by the search sources (rebuilt when modes change).
+struct AppsStore(Arc<apps::Apps>);
+impl Global for AppsStore {}
+
+/// Build the search sources from the current config: apps, charlotte's
+/// commands (its modes), saved results.
+pub fn rebuild_sources(cx: &mut App) {
+    let config = live::current(cx);
+    let apps: Arc<dyn source::Source> = cx.global::<AppsStore>().0.clone();
+    let saved = history::Saved::new(cx.global::<command::HistoryStore>().0.shared(), &config);
+    let sources: Vec<Arc<dyn source::Source>> = vec![apps, Arc::new(source::Commands::new(&config)), Arc::new(saved)];
+    cx.set_global(panel::Sources(Arc::new(sources)));
 }
 
 fn main() {
     log::init();
     log!("charlotte starting (pid {})", std::process::id());
-    let config = Arc::new(config::Config::load());
+    let (config, config_ok) = config::Config::load();
+    let config = Arc::new(config);
 
     // The whole Lucide set (the default bundle holds only gpui-component's own
     // icons), so commands and a mode's `icon` can use any of them.
@@ -52,19 +63,17 @@ fn main() {
         set_accessory();
         panel::bind_keys(cx);
         command::bind_keys(cx);
-        cx.set_global(command::ConfigStore(config.clone()));
-        let history = history::History::load();
-        let saved = history::Saved::new(history.shared(), &config);
-        cx.set_global(command::HistoryStore(history));
+        live::install((*config).clone(), config_ok, cx);
+        live::apply_theme(cx);
+        cx.set_global(command::HistoryStore(history::History::load()));
         cx.set_global(panel::UsageStore(usage::Usage::load()));
 
         let t = Instant::now();
         let apps = apps::Apps::scan();
         log!("indexed {} apps in {} ms", apps.all().len(), t.elapsed().as_millis());
         icons::prefetch(apps.all().iter().map(|a| a.path.clone()).collect());
-        let sources: Vec<Box<dyn source::Source>> =
-            vec![Box::new(apps), Box::new(source::Commands::new(&config)), Box::new(saved)];
-        cx.set_global(panel::Sources(Arc::new(sources)));
+        cx.set_global(AppsStore(Arc::new(apps)));
+        rebuild_sources(cx);
         let trusted = selection::is_trusted();
         log!("accessibility trusted: {trusted}");
         // Running as Charlotte.app without the permission: ask macOS to show its
@@ -77,21 +86,8 @@ fn main() {
         llm::prefetch_keys(models);
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Press>();
-        let main_key = std::env::var("CHARLOTTE_HOTKEY").unwrap_or_else(|_| config.hotkey.clone());
-        let mut keys = vec![(main_key, Intent::Search)];
-        if let Some(key) = &config.actions_hotkey {
-            keys.push((key.clone(), Intent::Actions));
-        }
-        for mode in &config.modes {
-            if let Some(key) = &mode.hotkey {
-                keys.push((key.clone(), Intent::Mode(mode.id.clone())));
-            }
-        }
-        match register_hotkeys(&keys, tx.clone()) {
-            // The manager unregisters the hotkeys when dropped; it lives as long as the app.
-            Ok(manager) => std::mem::forget(manager),
-            Err(e) => log!("could not set up hotkeys: {e}"),
-        }
+        hotkeys::install(tx.clone(), cx);
+        hotkeys::apply(hotkeys::wanted(&config), cx);
         cx.spawn(async move |cx| {
             while let Some(press) = rx.next().await {
                 let open = cx.update(|cx| panel::is_open(cx));
@@ -197,40 +193,6 @@ fn set_accessory() {
             NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         }
     }
-}
-
-fn register_hotkeys(
-    keys: &[(String, Intent)],
-    tx: futures::channel::mpsc::UnboundedSender<Press>,
-) -> Result<global_hotkey::GlobalHotKeyManager, String> {
-    use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-    let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
-    let mut ids = Vec::new();
-    for (spec, intent) in keys {
-        let registered = spec
-            .parse::<HotKey>()
-            .map_err(|e| format!("{e}"))
-            .and_then(|h| manager.register(h).map(|_| h).map_err(|e| e.to_string()));
-        match registered {
-            Ok(hotkey) => {
-                log!("hotkey {spec} registered for {intent:?}");
-                ids.push((hotkey.id(), intent.clone()));
-            }
-            // outil holding ⌥Space is the usual cause.
-            Err(e) => log!("could not register hotkey {spec} for {intent:?}: {e}"),
-        }
-    }
-    GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-        // Pressed only: a release would toggle the panel shut again.
-        if e.state != HotKeyState::Pressed {
-            return;
-        }
-        if let Some((_, intent)) = ids.iter().find(|(id, _)| *id == e.id) {
-            // Read the frontmost app now, before the panel can change anything.
-            let _ = tx.unbounded_send(Press { at: Instant::now(), intent: intent.clone(), frontmost: frontmost_app() });
-        }
-    }));
-    Ok(manager)
 }
 
 /// Running as Charlotte.app (not a bare binary from a terminal).
