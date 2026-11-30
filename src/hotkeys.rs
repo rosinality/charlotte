@@ -144,6 +144,9 @@ pub fn retry(cx: &mut App) -> bool {
     cx.global::<Hotkeys>().errors.len() < before
 }
 
+/// The search panel's key while the wanted one can't be had.
+const FALLBACK_SEARCH: &str = "cmd+shift+space";
+
 /// Make the registered hotkeys match `wanted`.
 pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
     if !cx.has_global::<Hotkeys>() {
@@ -191,6 +194,20 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
                 crate::log!("hotkey {spec} registered for {intent:?}");
                 hk.registered.insert(intent.clone(), Registered { spec, hotkey });
                 hk.errors.remove(&intent);
+            }
+            Err(e) if intent == Intent::Search && !hk.registered.contains_key(&intent) && spec != FALLBACK_SEARCH => {
+                // The panel must always have a key: until the wanted one is
+                // free (retried every few seconds), use the default.
+                let fallback = FALLBACK_SEARCH.parse::<HotKey>().ok().filter(|h| hk.manager.register(*h).is_ok());
+                if hk.errors.get(&intent) != Some(&e) {
+                    crate::log!("could not register hotkey {spec} for Search: {e}");
+                }
+                if let Some(hotkey) = fallback {
+                    hk.ids.lock().unwrap().insert(hotkey.id(), intent.clone());
+                    crate::log!("hotkey {FALLBACK_SEARCH} registered for Search until {spec} is free");
+                    hk.registered.insert(intent.clone(), Registered { spec: FALLBACK_SEARCH.into(), hotkey });
+                }
+                hk.errors.insert(intent, e);
             }
             Err(e) => {
                 // Retried every few seconds: logged only when it changes.
