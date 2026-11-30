@@ -33,6 +33,7 @@ mod panel;
 mod selection;
 mod settings_window;
 mod source;
+mod system;
 mod usage;
 
 use futures::StreamExt as _;
@@ -56,6 +57,8 @@ pub fn rebuild_sources(cx: &mut App) {
         Arc::new(answers::Answers::new(&config)),
         apps,
         Arc::new(source::Commands::new(&config)),
+        Arc::new(system::Commands),
+        Arc::new(system::QuitApps),
         Arc::new(saved),
     ];
     cx.set_global(panel::Sources(Arc::new(sources)));

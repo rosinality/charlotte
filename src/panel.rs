@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-actions!(charlotte_panel, [SelectPrev, SelectNext, Dismiss, ShowSettings, ShowHistory]);
+actions!(charlotte_panel, [SelectPrev, SelectNext, Dismiss, ShowSettings, ShowHistory, ToggleMenu]);
 
 const CONTEXT: &str = "Panel";
 const WIDTH: f32 = 680.;
@@ -51,6 +51,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-p", SelectPrev, inner),
         KeyBinding::new("ctrl-n", SelectNext, inner),
         KeyBinding::new("escape", Dismiss, inner),
+        KeyBinding::new("cmd-k", ToggleMenu, Some(CONTEXT)),
+        KeyBinding::new("cmd-k", ToggleMenu, inner),
     ]);
     // ⌘, and ⌘Y from search or a mode.
     for ctx in ["Panel", "Panel > Input", "Command", "Command > Input"] {
@@ -379,6 +381,10 @@ pub struct Panel {
     late_pending: bool,
     /// ↩ pressed on "Search the web" while those were still coming.
     confirm_after_late: bool,
+    /// The ⌘K menu: what can be done with the chosen row.
+    menu: Option<Menu>,
+    /// A command that needs a second ↩ (Empty Trash) was pressed once.
+    armed: Option<Action>,
     /// Moved with ↑ ↓ since the last keystroke (late results then keep it).
     selection_moved: bool,
     _subscriptions: Vec<Subscription>,
@@ -395,8 +401,17 @@ impl Panel {
             // Enter (the field emits it; it also finishes a Hangul syllable
             // being composed first).
             cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.confirm(window, cx);
+                match event {
+                    // ⌘↩: show the file or app in Finder.
+                    InputEvent::PressEnter { secondary: true, .. } => this.reveal(window, cx),
+                    InputEvent::PressEnter { .. } => {
+                        if this.menu.is_some() {
+                            this.run_menu(window, cx);
+                        } else {
+                            this.confirm(window, cx);
+                        }
+                    }
+                    _ => {}
                 }
             }),
             // Every change, including Hangul still being composed: the field
@@ -441,6 +456,8 @@ impl Panel {
             late_generation: 0,
             late_pending: false,
             confirm_after_late: false,
+            menu: None,
+            armed: None,
             selection_moved: false,
             _subscriptions: subscriptions,
         };
@@ -448,6 +465,7 @@ impl Panel {
             Intent::Mode(id) => this.show_mode(id, opened.selection.clone(), true, window, cx),
             Intent::Search | Intent::Actions => {
                 this.refilter(cx);
+
                 this.input.update(cx, |input, cx| {
                     // Smoke tests: start with a query (the observer above filters it).
                     if let Ok(query) = std::env::var("CHARLOTTE_QUERY") {
@@ -531,11 +549,19 @@ impl Panel {
         self.selected = 0;
         self.selection_moved = false;
         self.confirm_after_late = false;
+        self.menu = None;
+        self.armed = None;
         self.rows_logged = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         log!("filter: {} chars, {} items in {} us", self.query.chars().count(), self.items.len(), t.elapsed().as_micros());
         if self.actions.is_none() {
             self.start_late(cx);
+        }
+        // Screenshots: open the ⌘K menu on the first row of the test query.
+        if std::env::var_os("CHARLOTTE_MENU").is_some() && !self.query.is_empty() {
+            if let Some(item) = self.items.first() {
+                self.menu = Some(Menu { title: item.title.clone(), entries: menu_entries(item), selected: 0 });
+            }
         }
         cx.notify();
     }
@@ -611,6 +637,11 @@ impl Panel {
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.menu {
+            menu.selected = menu.selected.saturating_sub(1);
+            cx.notify();
+            return;
+        }
         if self.selected > 0 {
             self.selected -= 1;
             self.selection_moved = true;
@@ -621,6 +652,11 @@ impl Panel {
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.menu {
+            menu.selected = (menu.selected + 1).min(menu.entries.len().saturating_sub(1));
+            cx.notify();
+            return;
+        }
         if self.selected + 1 < self.items.len() {
             self.selected += 1;
             self.selection_moved = true;
@@ -631,8 +667,63 @@ impl Panel {
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        // Esc closes the ⌘K menu first.
+        if self.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         log!("escape");
         self.dismiss(true, window, cx);
+    }
+
+    fn toggle_menu(&mut self, _: &ToggleMenu, _: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_none() {
+            if let Some(item) = self.items.get(self.selected) {
+                self.menu = Some(Menu { title: item.title.clone(), entries: menu_entries(item), selected: 0 });
+            }
+        }
+        cx.notify();
+    }
+
+    fn run_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        let Some(entry) = menu.entries.get(menu.selected) else { return };
+        log!("menu: {}", entry.title);
+        self.run_action(entry.action.clone(), window, cx);
+    }
+
+    /// ⌘↩: Show in Finder, for files and apps.
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Action::Open(path)) = self.items.get(self.selected).map(|i| i.action.clone()) {
+            self.run_action(Action::Reveal(path), window, cx);
+        }
+    }
+
+    /// Run an action from the ⌘K menu (no usage counted, no confirmation).
+    fn run_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match &action {
+            Action::Copy(text) => {
+                crate::selection::set_clipboard_text(text);
+                self.dismiss(true, window, cx);
+            }
+            // These keep focus where it was.
+            Action::AppOp(..) | Action::System(_) => {
+                self.dismiss(true, window, cx);
+                if let Err(e) = source::run(&action) {
+                    log!("run failed: {e}");
+                }
+            }
+            Action::Open(_) | Action::OpenUrl(_) | Action::Reveal(_) | Action::QuickLook(_) => {
+                self.dismiss(false, window, cx);
+                if let Err(e) = source::run(&action) {
+                    log!("run failed: {e}");
+                }
+            }
+            _ => {
+                // The row's own action (Open, a mode, …): as if ↩ on it.
+                self.confirm(window, cx);
+            }
+        }
     }
 
     /// Close this panel (if it is still the open one); `restore` gives focus
@@ -662,6 +753,17 @@ impl Panel {
             return;
         }
         log!("run {:?} ({:?})", item.title, item.action);
+        // Empty Trash: the first ↩ asks, the second runs.
+        if let Action::System(command) = &item.action {
+            if command.confirms() && self.armed.as_ref() != Some(&item.action) {
+                self.armed = Some(item.action.clone());
+                if let Some(row) = self.items.get_mut(self.selected) {
+                    row.subtitle = format!("Press ↩ again to {}", command.title().to_lowercase());
+                }
+                cx.notify();
+                return;
+            }
+        }
         if let Some(key) = item.action.usage_key() {
             cx.global_mut::<UsageStore>().0.record(&key);
         }
@@ -691,6 +793,12 @@ impl Panel {
                 }
                 // The command's title flips.
                 self.refilter(cx);
+            }
+            Action::System(_) | Action::AppOp(..) => {
+                self.dismiss(true, window, cx);
+                if let Err(e) = source::run(&item.action) {
+                    log!("run failed: {e}");
+                }
             }
             action => {
                 // The launched app takes focus itself.
@@ -771,6 +879,8 @@ impl Panel {
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::on_dismiss))
+            .on_action(cx.listener(Self::toggle_menu))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -819,8 +929,134 @@ impl Panel {
                         )
                     }),
             )
+            .child(self.render_footer(cx))
+            .when_some(self.menu.as_ref().map(|m| self.render_menu(m, cx)), |d, menu| d.child(menu))
             .into_any_element()
     }
+
+    /// The keys for the chosen row.
+    fn render_footer(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let item = self.items.get(self.selected);
+        let primary = match item.map(|i| &i.action) {
+            Some(Action::Copy(_)) => "Copy",
+            Some(Action::Open(p)) if p.extension().is_some_and(|e| e == "app") => "Open",
+            Some(Action::Open(_)) => "Open",
+            Some(Action::OpenUrl(_)) => "Open",
+            Some(_) => "Run",
+            None => "",
+        };
+        let reveal = matches!(item.map(|i| &i.action), Some(Action::Open(_)));
+        let hint = |keys: &str, what: &str| {
+            div().flex().gap_1().child(div().text_color(theme.foreground).child(keys.to_string())).child(what.to_string())
+        };
+        div()
+            .flex()
+            .gap_4()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(px(11.))
+            .text_color(theme.muted_foreground)
+            .when(item.is_some(), |d| d.child(hint("↩", primary)))
+            .when(reveal, |d| d.child(hint("⌘↩", "Show in Finder")))
+            .when(item.is_some(), |d| d.child(hint("⌘K", "Actions")))
+            .into_any_element()
+    }
+
+    fn render_menu(&self, menu: &Menu, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(40.))
+            .w(px(300.))
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_lg()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(menu.title.clone()),
+            )
+            .children(menu.entries.iter().enumerate().map(|(i, entry)| {
+                div()
+                    .id(("menu", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_size(px(13.))
+                    .text_color(theme.popover_foreground)
+                    .when(i == menu.selected, |d| d.bg(theme.list_active))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(menu) = &mut this.menu {
+                            menu.selected = i;
+                        }
+                        this.run_menu(window, cx);
+                    }))
+                    .child(entry.title.clone())
+            }))
+            .into_any_element()
+    }
+}
+
+struct MenuEntry {
+    title: String,
+    action: Action,
+}
+
+struct Menu {
+    /// The row it is for.
+    title: String,
+    entries: Vec<MenuEntry>,
+    selected: usize,
+}
+
+/// What the ⌘K menu offers for a row; the first is its own action.
+fn menu_entries(item: &Item) -> Vec<MenuEntry> {
+    use crate::system::AppOp;
+    let entry = |title: &str, action: Action| MenuEntry { title: title.into(), action };
+    let mut entries = vec![entry(
+        match &item.action {
+            Action::Copy(_) => "Copy",
+            Action::Open(_) | Action::OpenUrl(_) => "Open",
+            _ => "Run",
+        },
+        item.action.clone(),
+    )];
+    match &item.action {
+        Action::Open(path) => {
+            let is_app = path.extension().is_some_and(|e| e == "app");
+            if !is_app {
+                entries.push(entry("Quick Look", Action::QuickLook(path.clone())));
+            }
+            entries.push(entry("Show in Finder", Action::Reveal(path.clone())));
+            entries.push(entry("Copy Path", Action::Copy(path.to_string_lossy().into_owned())));
+            if is_app {
+                if let Some(running) = crate::system::running_at(path) {
+                    entries.push(entry("Hide", Action::AppOp(running.pid, AppOp::Hide)));
+                    entries.push(entry("Quit", Action::AppOp(running.pid, AppOp::Quit)));
+                    entries.push(entry("Force Quit", Action::AppOp(running.pid, AppOp::ForceQuit)));
+                }
+            }
+        }
+        Action::OpenUrl(url) => entries.push(entry("Copy Link", Action::Copy(url.clone()))),
+        Action::AppOp(pid, AppOp::Quit) => {
+            entries.push(entry("Force Quit", Action::AppOp(*pid, AppOp::ForceQuit)));
+            entries.push(entry("Hide", Action::AppOp(*pid, AppOp::Hide)));
+        }
+        Action::Saved { input, .. } => entries.push(entry("Copy Text", Action::Copy(input.clone()))),
+        _ => {}
+    }
+    entries
 }
 
 impl Render for Panel {

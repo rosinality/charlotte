@@ -27,6 +27,14 @@ pub enum Action {
     OpenHistory,
     /// Put this text on the clipboard (a calculation's answer).
     Copy(String),
+    /// Lock Screen, Sleep, Restart, … (src/system.rs).
+    System(crate::system::Command),
+    /// Quit, Force Quit or Hide a running app (by pid).
+    AppOp(i32, crate::system::AppOp),
+    /// Show a file or app in Finder.
+    Reveal(PathBuf),
+    /// Quick Look a file.
+    QuickLook(PathBuf),
 }
 
 impl Action {
@@ -130,6 +138,26 @@ pub fn run(action: &Action) -> std::io::Result<()> {
         Action::Open(path) => open(path.as_os_str()),
         Action::OpenUrl(url) => open(std::ffi::OsStr::new(url)),
         Action::SetLogin(on) => crate::login::set(*on),
+        Action::System(command) => command.run(),
+        Action::AppOp(pid, op) => {
+            crate::system::app_op(*pid, *op);
+            Ok(())
+        }
+        Action::Reveal(path) => {
+            let mut child = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn()?;
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
+        Action::QuickLook(path) => {
+            let mut child = std::process::Command::new("/usr/bin/qlmanage")
+                .arg("-p")
+                .arg(path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()?;
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

@@ -138,6 +138,11 @@ impl Apps {
         for root in roots() {
             walk(&root, 0, &mut paths);
         }
+        // Finder lives among the system's core services, not in an apps folder.
+        let finder = PathBuf::from("/System/Library/CoreServices/Finder.app");
+        if finder.exists() {
+            paths.push(finder);
+        }
         // The same app reached twice (a link, or the cryptex and /Applications).
         let mut seen = HashSet::new();
         let mut apps = Vec::new();
@@ -202,7 +207,7 @@ mod tests {
     fn index_covers_the_usual_places() {
         let apps = Apps::scan();
         assert!(apps.all().len() > 20, "only {} apps", apps.all().len());
-        for file in ["Safari.app", "Calculator.app", "Terminal.app"] {
+        for file in ["Safari.app", "Calculator.app", "Terminal.app", "Finder.app"] {
             assert!(find(&apps, file).is_some(), "{file} missing");
         }
         // Terminal is in /System/Applications/Utilities: one folder down.
