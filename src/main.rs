@@ -140,7 +140,8 @@ fn main() {
                 for _ in 0..rounds {
                     cx.background_executor().timer(Duration::from_millis(500)).await;
                     let _ = tx.unbounded_send(press(Intent::Search));
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let hold = std::env::var("CHARLOTTE_BENCH_HOLD_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(500);
+                    cx.background_executor().timer(Duration::from_millis(hold)).await;
                     let _ = tx.unbounded_send(press(Intent::Search));
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                     log!("frontmost 400 ms after close: {:?}", frontmost_app());

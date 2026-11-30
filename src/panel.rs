@@ -712,7 +712,12 @@ impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.first_frame {
             self.first_frame = true;
-            log!("first render {} ms after hotkey", self.opened.at.elapsed().as_millis());
+            log!(
+                "first render {} ms after hotkey (opacity {}, blur {})",
+                self.opened.at.elapsed().as_millis(),
+                cx.global::<ConfigStore>().0.panel_opacity(),
+                cx.global::<ConfigStore>().0.blur
+            );
         }
         let opacity = cx.global::<ConfigStore>().0.panel_opacity();
         let theme = cx.theme();
