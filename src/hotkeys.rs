@@ -84,10 +84,13 @@ pub fn wanted(config: &crate::config::Config) -> Vec<(Intent, String)> {
 }
 
 /// Spotlight's own shortcuts (System Settings › Keyboard › Keyboard
-/// Shortcuts › Spotlight): which one, if on, is this key? macOS keeps them
-/// in com.apple.symbolichotkeys: 64 is "Show Spotlight search", 65 "Show
-/// Finder search window", as (character, key code, modifier mask).
-pub fn spotlight_uses(hotkey: &HotKey) -> Option<&'static str> {
+/// Shortcuts › Spotlight): which one is set to this key, and whether it is
+/// on. macOS keeps them in com.apple.symbolichotkeys: 64 is "Show Spotlight
+/// search", 65 "Show Finder search window", as (character, key code,
+/// modifier mask). Spotlight takes the key a shortcut is set to every time
+/// it starts, even with the shortcut turned off (macOS 26.5), so only
+/// setting it to another key frees ⌘Space.
+pub fn spotlight_uses(hotkey: &HotKey) -> Option<(&'static str, bool)> {
     use global_hotkey::hotkey::Code;
     // Only Space is compared (key code 49): Spotlight's keys are on it by
     // default, and other keys would need a key-code table.
@@ -99,7 +102,7 @@ pub fn spotlight_uses(hotkey: &HotKey) -> Option<&'static str> {
     spotlight_in(&plist::Value::from_file(path).ok()?, mask)
 }
 
-fn spotlight_in(prefs: &plist::Value, mask: u64) -> Option<&'static str> {
+fn spotlight_in(prefs: &plist::Value, mask: u64) -> Option<(&'static str, bool)> {
     let keys = prefs.as_dictionary()?.get("AppleSymbolicHotKeys")?.as_dictionary()?;
     [("64", "Spotlight"), ("65", "Spotlight's Finder search")].into_iter().find_map(|(id, name)| {
         let entry = keys.get(id)?.as_dictionary()?;
@@ -107,7 +110,7 @@ fn spotlight_in(prefs: &plist::Value, mask: u64) -> Option<&'static str> {
         let params = entry.get("value")?.as_dictionary()?.get("parameters")?.as_array()?;
         let code = params.get(1)?.as_unsigned_integer()?;
         let mods = params.get(2)?.as_unsigned_integer()?;
-        (enabled && code == 49 && mods == mask).then_some(name)
+        (code == 49 && mods == mask).then_some((name, enabled))
     })
 }
 
@@ -171,14 +174,11 @@ pub fn apply(wanted: Vec<(Intent, String)>, cx: &mut App) {
         let result = spec.parse::<HotKey>().map_err(|e| format!("not a hotkey: {e}")).and_then(|h| {
             hk.manager.register(h).map(|_| h).map_err(|e| match e {
                 global_hotkey::Error::AlreadyRegistered(_) => match spotlight_uses(&h) {
-                    Some(who) => format!("{SPOTLIGHT_ERROR}: {who}'s shortcut is on"),
-                    // Spotlight can keep ⌘Space after its shortcut is turned
-                    // off, until it restarts.
-                    None if h.key == global_hotkey::hotkey::Code::Space && modifier_mask(h.mods) == 1 << 20 => {
-                        "another app already uses it; if you just turned off Spotlight's shortcut, Spotlight may \
-                         hold the key until it restarts (log out and back in)"
-                            .to_string()
-                    }
+                    Some((who, true)) => format!("{SPOTLIGHT_ERROR}: {who}'s shortcut is on"),
+                    Some((who, false)) => format!(
+                        "{SPOTLIGHT_ERROR}: {who}'s shortcut is off but still set to this key, and Spotlight takes \
+                         it anyway"
+                    ),
                     None => "another app already uses it".to_string(),
                 },
                 e => e.to_string(),
@@ -250,8 +250,9 @@ mod tests {
             );
             plist::Value::from_reader_xml(xml.as_bytes()).unwrap()
         };
-        assert_eq!(spotlight_in(&prefs(true), 1_048_576), Some("Spotlight"));
-        assert_eq!(spotlight_in(&prefs(false), 1_048_576), None);
+        assert_eq!(spotlight_in(&prefs(true), 1_048_576), Some(("Spotlight", true)));
+        // Turned off but still set to ⌘Space: Spotlight still takes it.
+        assert_eq!(spotlight_in(&prefs(false), 1_048_576), Some(("Spotlight", false)));
         assert_eq!(spotlight_in(&prefs(true), 1_572_864), None);
     }
 }

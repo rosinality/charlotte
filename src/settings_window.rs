@@ -610,7 +610,10 @@ fn hotkey_item(title: &'static str, about: &str, field: &HotkeyField, intent: In
     };
     let spotlight = hotkeys::spotlight_conflict(&intent, cx);
     let status = if spotlight {
-        format!("{status} Turn off Spotlight's shortcut in Keyboard Shortcuts › Spotlight; Charlotte then takes the key by itself.")
+        format!(
+            "{status} In Keyboard Shortcuts › Spotlight, set both shortcuts to other keys (tick one to change it, \
+             then untick it), then log out and back in."
+        )
     } else {
         status
     };
