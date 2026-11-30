@@ -11,10 +11,15 @@
 // macros emit resolve through the Kit.
 extern crate gpui_kit as gpui;
 
+mod answers;
 mod apps;
+mod calc;
 mod command;
 mod config;
+mod currency;
 mod diff;
+mod dictionary;
+mod files;
 mod history;
 mod history_window;
 mod hotkeys;
@@ -47,7 +52,12 @@ pub fn rebuild_sources(cx: &mut App) {
     let config = live::current(cx);
     let apps: Arc<dyn source::Source> = cx.global::<AppsStore>().0.clone();
     let saved = history::Saved::new(cx.global::<command::HistoryStore>().0.shared(), &config);
-    let sources: Vec<Arc<dyn source::Source>> = vec![apps, Arc::new(source::Commands::new(&config)), Arc::new(saved)];
+    let sources: Vec<Arc<dyn source::Source>> = vec![
+        Arc::new(answers::Answers::new(&config)),
+        apps,
+        Arc::new(source::Commands::new(&config)),
+        Arc::new(saved),
+    ];
     cx.set_global(panel::Sources(Arc::new(sources)));
 }
 

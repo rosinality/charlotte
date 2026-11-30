@@ -19,6 +19,7 @@ pub struct App {
 impl App {
     fn item(&self) -> Item {
         Item {
+            tier: crate::source::Tier::Main,
             title: self.name.clone(),
             subtitle: self.path.to_string_lossy().into_owned(),
             score: 0,

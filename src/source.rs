@@ -25,6 +25,8 @@ pub enum Action {
     SetLogin(bool),
     OpenSettings,
     OpenHistory,
+    /// Put this text on the clipboard (a calculation's answer).
+    Copy(String),
 }
 
 impl Action {
@@ -44,6 +46,26 @@ pub enum Icon {
     App(PathBuf),
     /// A Lucide icon from gpui-kit's set, by name ("languages").
     Symbol(String),
+    /// Finder's icon for a kind of file ("pdf", "folder"); src/icons.rs.
+    FileType(String),
+}
+
+/// Which group a result belongs to. The list is ordered by tier, then by
+/// score within a tier, so scores of different kinds never compete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    /// An answer to the query itself: a calculation, a keyword shortcut.
+    Answer,
+    /// Apps and charlotte's commands.
+    Main,
+    /// Files and folders (arrive a moment later).
+    Files,
+    /// A dictionary definition (arrives a moment later).
+    Dictionary,
+    /// Saved results.
+    Saved,
+    /// "Search the web for …", last.
+    Fallback,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +75,13 @@ pub struct Item {
     pub score: u32,
     pub action: Action,
     pub icon: Option<Icon>,
+    pub tier: Tier,
+}
+
+/// Sort best first: by tier, then by score within it (stable: ties keep the
+/// sources' order).
+pub fn sort(items: &mut [Item]) {
+    items.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.score.cmp(&a.score)));
 }
 
 pub trait Source: Send + Sync {
@@ -69,7 +98,14 @@ const RECENT: usize = 8;
 /// the sources' own order. An empty query lists the most used items.
 pub fn search(sources: &[std::sync::Arc<dyn Source>], query: &str, limit: usize, usage: &Usage) -> Vec<Item> {
     if query.trim().is_empty() {
-        return usage.top(RECENT).iter().filter_map(|key| sources.iter().find_map(|s| s.item(key))).collect();
+        // Keys no source knows any more (an app since deleted, say) are
+        // skipped rather than shrinking the list.
+        return usage
+            .top(RECENT * 4)
+            .iter()
+            .filter_map(|key| sources.iter().find_map(|s| s.item(key)).or_else(|| crate::files::recent_item(key)))
+            .take(RECENT)
+            .collect();
     }
     let mut items: Vec<Item> = sources.iter().flat_map(|s| s.query(query)).collect();
     for item in &mut items {
@@ -77,7 +113,7 @@ pub fn search(sources: &[std::sync::Arc<dyn Source>], query: &str, limit: usize,
             item.score += usage.bonus(&key);
         }
     }
-    items.sort_by(|a, b| b.score.cmp(&a.score));
+    sort(&mut items);
     items.truncate(limit);
     items
 }
@@ -109,6 +145,7 @@ impl Commands {
             .modes
             .iter()
             .map(|m| Item {
+                tier: Tier::Main,
                 title: m.title.clone(),
                 subtitle: match &m.hotkey {
                     Some(key) => format!("Charlotte · {key}"),
@@ -124,6 +161,7 @@ impl Commands {
 
     fn all(&self) -> Vec<Item> {
         let command = |title: &str, icon: &str, action: Action| Item {
+            tier: Tier::Main,
             title: title.into(),
             subtitle: "Charlotte".into(),
             score: 0,
@@ -171,7 +209,6 @@ pub fn url_encode(s: &str) -> String {
     for b in s.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -208,7 +245,7 @@ mod tests {
         assert_eq!(as_url("example.com"), None);
         assert_eq!(as_url("hello world"), None);
         assert_eq!(as_url("v1.2"), None);
-        assert_eq!(url_encode("a b/한"), "a+b%2F%ED%95%9C");
+        assert_eq!(url_encode("a b/한"), "a%20b%2F%ED%95%9C");
     }
 
     struct Fixed(Vec<Item>);
@@ -223,7 +260,14 @@ mod tests {
 
     #[test]
     fn empty_query_lists_most_used() {
-        let item = |title: &str, action: Action| Item { title: title.into(), subtitle: String::new(), score: 0, action, icon: None };
+        let item = |title: &str, action: Action| Item {
+            title: title.into(),
+            subtitle: String::new(),
+            score: 0,
+            action,
+            icon: None,
+            tier: Tier::Main,
+        };
         let sources: Vec<std::sync::Arc<dyn Source>> = vec![std::sync::Arc::new(Fixed(vec![
             item("Safari", Action::Open("/Applications/Safari.app".into())),
             item("Translate", Action::Mode("translate".into())),

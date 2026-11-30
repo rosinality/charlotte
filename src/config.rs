@@ -27,6 +27,28 @@ pub struct Config {
     /// Blur what is behind the panel (shows when `opacity` is below 1).
     pub blur: bool,
     pub modes: Vec<Mode>,
+    /// Web searches by keyword ("yt cats"); also offered by title.
+    pub quicklinks: Vec<Quicklink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Quicklink {
+    /// Typed before the query: "yt cats".
+    pub keyword: String,
+    pub title: String,
+    /// `{query}` is replaced with the query, percent-encoded.
+    pub url: String,
+}
+
+pub fn default_quicklinks() -> Vec<Quicklink> {
+    let q = |keyword: &str, title: &str, url: &str| Quicklink { keyword: keyword.into(), title: title.into(), url: url.into() };
+    vec![
+        q("g", "Google", "https://www.google.com/search?q={query}"),
+        q("yt", "YouTube", "https://www.youtube.com/results?search_query={query}"),
+        q("wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search={query}"),
+        q("nv", "Naver Dictionary", "https://dict.naver.com/search.dict?query={query}"),
+        q("map", "Apple Maps", "maps://?q={query}"),
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,6 +112,7 @@ impl Default for Config {
             appearance: "system".into(),
             opacity: 0.92,
             blur: true,
+            quicklinks: default_quicklinks(),
             modes: vec![
                 Mode {
                     id: "translate".into(),
@@ -167,8 +190,10 @@ impl Config {
                 Ok(config) => {
                     // Settings added since the file was written: save the whole
                     // file so they are there to edit.
-                    let missing = text.parse::<toml::Value>().ok().is_some_and(|v| {
-                        ["actions_hotkey", "appearance", "opacity", "blur"].iter().any(|k| v.get(k).is_none())
+                    // Any top-level setting the defaults have and the file lacks.
+                    let defaults = toml::Value::try_from(Config::default()).ok();
+                    let missing = text.parse::<toml::Value>().ok().zip(defaults).is_some_and(|(file, defaults)| {
+                        defaults.as_table().is_some_and(|d| d.keys().any(|k| file.get(k).is_none()))
                     });
                     if missing {
                         write(&config);

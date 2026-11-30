@@ -17,6 +17,30 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Arc<Image>>> {
     CACHE.get_or_init(Default::default)
 }
 
+fn type_cache() -> &'static Mutex<HashMap<String, Arc<Image>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Image>>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The icon for a kind of file ("pdf", "folder"), if made.
+pub fn get_type(key: &str) -> Option<Arc<Image>> {
+    type_cache().lock().ok()?.get(key).cloned()
+}
+
+/// Make the icon for a kind of file if it isn't made yet (blocking; call it
+/// off the main thread). One icon per extension, not per file: no file is
+/// read for its icon.
+pub fn ensure_type(key: &str) {
+    if type_cache().lock().is_ok_and(|c| c.contains_key(key)) {
+        return;
+    }
+    if let Some(png) = render_type_png(key) {
+        if let Ok(mut cache) = type_cache().lock() {
+            cache.insert(key.to_string(), Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+        }
+    }
+}
+
 /// The icon for an app, if it has been made yet.
 pub fn get(path: &Path) -> Option<Arc<Image>> {
     cache().lock().ok()?.get(path).cloned()
@@ -63,18 +87,42 @@ pub fn prefetch(paths: Vec<PathBuf>) {
     });
 }
 
+/// Finder's icon for a kind of file (an extension, or "folder").
+#[cfg(target_os = "macos")]
+fn render_type_png(key: &str) -> Option<Vec<u8>> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSString;
+    // "public.folder" is a type the deprecated iconForFileType: still knows.
+    let ty = if key == "folder" { "public.folder".to_string() } else { key.to_string() };
+    #[allow(deprecated)]
+    let image = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(&ty));
+    draw_png(&image)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn render_type_png(_: &str) -> Option<Vec<u8>> {
+    None
+}
+
 /// Finder's icon for `path` as a 128 px PNG.
 #[cfg(target_os = "macos")]
 fn render_png(path: &Path) -> Option<Vec<u8>> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::NSString;
+    let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path.to_string_lossy()));
+    draw_png(&image)
+}
+
+/// An NSImage drawn at 64 pt @2x into a PNG.
+#[cfg(target_os = "macos")]
+fn draw_png(image: &objc2_app_kit::NSImage) -> Option<Vec<u8>> {
     use objc2::AllocAnyThread as _;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext,
-        NSWorkspace,
     };
-    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize};
 
     objc2::rc::autoreleasepool(|_| unsafe {
-        let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path.to_string_lossy()));
         let rep = NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
             std::ptr::null_mut(),
@@ -119,5 +167,13 @@ mod tests {
         // 128 x 128 in the IHDR chunk.
         assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 128);
         assert!(png.len() > 2000, "{} bytes: probably blank", png.len());
+    }
+
+    #[test]
+    fn renders_type_icons() {
+        for key in ["pdf", "folder", "txt"] {
+            let png = super::render_type_png(key).expect(key);
+            assert!(png.len() > 2000, "{key}: {} bytes", png.len());
+        }
     }
 }

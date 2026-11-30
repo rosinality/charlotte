@@ -198,6 +198,7 @@ impl Source for Saved {
                     .map(|(_, t, icon)| (t.clone(), icon.clone()))
                     .unwrap_or_else(|| (e.mode.clone(), "file-clock".into()));
                 Item {
+                    tier: crate::source::Tier::Saved,
                     title: first_line(&e.output, 80),
                     subtitle: format!("{title} · {}", first_line(&e.input, 60)),
                     // Below apps and commands, newest first.

@@ -87,7 +87,7 @@ fn set(new: Config, cx: &mut App) {
     if keys != crate::hotkeys::wanted(&old) {
         crate::hotkeys::apply(keys, cx);
     }
-    if old.modes != new.modes {
+    if old.modes != new.modes || old.quicklinks != new.quicklinks {
         crate::rebuild_sources(cx);
     }
     cx.refresh_windows();

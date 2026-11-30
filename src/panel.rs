@@ -141,6 +141,7 @@ pub fn toggle(opened: Opened, cx: &mut App) {
 /// frontmost before it.
 fn close(restore: bool, cx: &mut App) {
     let Some(open) = current(cx) else { return };
+    crate::files::cancel();
     cx.set_global(PanelWindow(None));
     // Closing from inside the window's own update would fail; do it fresh.
     cx.spawn(async move |cx| {
@@ -248,6 +249,10 @@ fn row_icon(icon: Option<&Icon>, muted: Hsla) -> AnyElement {
             Some(image) => slot.child(img(image).size(px(ICON_SIZE))).into_any_element(),
             None => slot.into_any_element(),
         },
+        Some(Icon::FileType(key)) => match crate::icons::get_type(key) {
+            Some(image) => slot.child(img(image).size(px(ICON_SIZE))).into_any_element(),
+            None => slot.into_any_element(),
+        },
         Some(Icon::Symbol(name)) => slot
             .child(
                 gpui_kit::component::Icon::default()
@@ -264,6 +269,7 @@ fn row_icon(icon: Option<&Icon>, muted: Hsla) -> AnyElement {
 /// What can be done with the selected text.
 fn selection_actions(config: &crate::config::Config, text: Option<&str>) -> Vec<Item> {
     let item = |title: String, subtitle: String, icon: &str, action: Action| Item {
+        tier: source::Tier::Main,
         title,
         subtitle,
         score: 0,
@@ -368,6 +374,13 @@ pub struct Panel {
     was_active: bool,
     /// The rows the list last drew (logged when it changes).
     rows_logged: Option<std::ops::Range<usize>>,
+    /// Files and the dictionary answer a moment later: the current request.
+    late_generation: u64,
+    late_pending: bool,
+    /// ↩ pressed on "Search the web" while those were still coming.
+    confirm_after_late: bool,
+    /// Moved with ↑ ↓ since the last keystroke (late results then keep it).
+    selection_moved: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -392,7 +405,6 @@ impl Panel {
             cx.observe(&input, |this: &mut Self, input, cx| {
                 let value = input.read(cx).value().to_string();
                 if value != this.query {
-                    log!("input: {value:?}");
                     this.query = value;
                     this.refilter(cx);
                 }
@@ -426,6 +438,10 @@ impl Panel {
             first_frame: false,
             was_active: false,
             rows_logged: None,
+            late_generation: 0,
+            late_pending: false,
+            confirm_after_late: false,
+            selection_moved: false,
             _subscriptions: subscriptions,
         };
         match &opened.intent {
@@ -513,15 +529,91 @@ impl Panel {
             None => source::search(&self.sources, &self.query, MAX_RESULTS, &cx.global::<UsageStore>().0),
         };
         self.selected = 0;
+        self.selection_moved = false;
+        self.confirm_after_late = false;
         self.rows_logged = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        log!("filter {:?}: {} items in {} us", self.query, self.items.len(), t.elapsed().as_micros());
+        log!("filter: {} chars, {} items in {} us", self.query.chars().count(), self.items.len(), t.elapsed().as_micros());
+        if self.actions.is_none() {
+            self.start_late(cx);
+        }
         cx.notify();
+    }
+
+    /// Files and the dictionary, off the main thread after a short pause in
+    /// typing; their rows go below what is shown (by tier).
+    fn start_late(&mut self, cx: &mut Context<Self>) {
+        const PAUSE: Duration = Duration::from_millis(120);
+        self.late_generation += 1;
+        let generation = self.late_generation;
+        let query = self.query.clone();
+        let wants_files = crate::files::spotlight_query(&query).is_some();
+        let wants_dictionary = crate::dictionary::wants(&query);
+        let wants_currency = crate::currency::parse(&query).is_some();
+        self.late_pending = wants_files || wants_dictionary || wants_currency;
+        if !self.late_pending {
+            crate::files::cancel();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            if this.read_with(cx, |this, _| this.late_generation != generation).unwrap_or(true) {
+                return;
+            }
+            let late = cx
+                .background_spawn(async move {
+                    let mut items = if wants_files { crate::files::search(&query) } else { vec![] };
+                    if wants_currency {
+                        items.extend(crate::currency::lookup(&query));
+                    }
+                    if wants_dictionary {
+                        items.extend(crate::dictionary::lookup(&query));
+                    }
+                    items
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.late_generation == generation {
+                    this.merge_late(late, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn merge_late(&mut self, late: Vec<Item>, cx: &mut Context<Self>) {
+        let selected = self.items.get(self.selected).map(|i| i.action.clone());
+        self.items.extend(late);
+        source::sort(&mut self.items);
+        self.items.truncate(MAX_RESULTS);
+        // A row chosen with ↑ ↓ stays chosen; otherwise the best row is.
+        self.selected = match selected.filter(|_| self.selection_moved) {
+            Some(action) => self.items.iter().position(|i| i.action == action).unwrap_or(0),
+            None => 0,
+        };
+        self.late_pending = false;
+        self.rows_logged = None;
+        if std::mem::take(&mut self.confirm_after_late) {
+            self.confirm_later(cx);
+        }
+        cx.notify();
+    }
+
+    /// Run the chosen row from a fresh task (confirm needs the window).
+    fn confirm_later(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = current(cx).map(|o| o.handle) else { return };
+        cx.spawn(async move |this, cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.confirm(window, cx));
+            });
+        })
+        .detach();
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected > 0 {
             self.selected -= 1;
+            self.selection_moved = true;
             log!("select {}", self.selected);
             self.scroll.scroll_to_item(self.selected, ScrollStrategy::Nearest);
             cx.notify();
@@ -531,6 +623,7 @@ impl Panel {
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected + 1 < self.items.len() {
             self.selected += 1;
+            self.selection_moved = true;
             log!("select {}", self.selected);
             self.scroll.scroll_to_item(self.selected, ScrollStrategy::Nearest);
             cx.notify();
@@ -552,6 +645,22 @@ impl Panel {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(self.selected).cloned() else { return };
+        // ↩ typed right after the query, with only "Search the web" so far:
+        // wait for files (at most 700 ms) rather than search the web.
+        if self.late_pending && item.tier == source::Tier::Fallback && !self.selection_moved {
+            self.confirm_after_late = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if std::mem::take(&mut this.confirm_after_late) {
+                        this.late_pending = false;
+                        this.confirm_later(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         log!("run {:?} ({:?})", item.title, item.action);
         if let Some(key) = item.action.usage_key() {
             cx.global_mut::<UsageStore>().0.record(&key);
@@ -564,6 +673,10 @@ impl Panel {
             }
             Action::Saved { mode, input } => self.show_mode(mode, Some(input.clone()), false, window, cx),
             Action::Quit => cx.quit(),
+            Action::Copy(text) => {
+                crate::selection::set_clipboard_text(text);
+                self.dismiss(true, window, cx);
+            }
             Action::SetAppearance(value) => {
                 let value = value.clone();
                 crate::live::update(cx, |c| c.appearance = value);
@@ -618,6 +731,8 @@ impl Panel {
             .when(selected, |d| d.bg(theme.list_active))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected = ix;
+                // A click chooses this row, whatever arrives later.
+                this.selection_moved = true;
                 this.confirm(window, cx);
             }))
             .flex_row()
