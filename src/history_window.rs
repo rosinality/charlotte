@@ -250,7 +250,8 @@ impl HistoryView {
 }
 
 impl Render for HistoryView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::sync_window_appearance(window, cx);
         let entries = self.entries(cx);
         if self.selected_index(&entries).is_none() {
             self.selected = entries.first().map(|e| e.id.clone());

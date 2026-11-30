@@ -534,6 +534,7 @@ fn add_mode(cx: &mut App) {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::sync_window_appearance(window, cx);
         self.sync_mode_inputs(window, cx);
         self.sync_field_values(window, cx);
         let pages = vec![

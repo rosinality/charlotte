@@ -22,11 +22,23 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::ActiveTheme as _;
 use std::sync::Arc;
 
-actions!(charlotte_command, [Run, CopyResult, ReplaceSelection, Back, Mode1, Mode2, Mode3, Mode4, Mode5]);
+actions!(
+    charlotte_command,
+    [Run, CopyResult, ReplaceSelection, Back, Mode1, Mode2, Mode3, Mode4, Mode5, PickModel, ModelPrev, ModelNext, ModelChoose, ModelClose]
+);
 
 const CONTEXT: &str = "Command";
 
 pub fn bind_keys(cx: &mut App) {
+    // The model menu has the keyboard while it is open.
+    let menu = Some("ModelMenu");
+    cx.bind_keys([
+        KeyBinding::new("up", ModelPrev, menu),
+        KeyBinding::new("down", ModelNext, menu),
+        KeyBinding::new("enter", ModelChoose, menu),
+        KeyBinding::new("escape", ModelClose, menu),
+        KeyBinding::new("cmd-m", ModelClose, menu),
+    ]);
     // The field keeps ⌘↩ and Esc for itself; bindings for the field inside
     // the view, registered after gpui-kit's, win.
     for ctx in [Some(CONTEXT), Some("Command > Input")] {
@@ -40,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("cmd-3", Mode3, ctx),
             KeyBinding::new("cmd-4", Mode4, ctx),
             KeyBinding::new("cmd-5", Mode5, ctx),
+            KeyBinding::new("cmd-m", PickModel, ctx),
         ]);
     }
 }
@@ -82,6 +95,9 @@ pub struct CommandView {
     generation: u64,
     /// Opened by a mode's hotkey: Esc closes the panel instead of going back.
     pub esc_closes: bool,
+    /// ⌘M: the models to choose from, and the chosen row.
+    model_menu: Option<(Vec<String>, usize)>,
+    model_focus: FocusHandle,
 }
 
 impl CommandView {
@@ -117,9 +133,15 @@ impl CommandView {
             stream: None,
             generation: 0,
             esc_closes: false,
+            model_menu: None,
+            model_focus: cx.focus_handle(),
         };
         if has_text {
             this.run_or_restore(false, cx);
+        }
+        // Screenshots: show the model menu.
+        if std::env::var_os("CHARLOTTE_MODEL_MENU").is_some() {
+            this.model_menu = Some((live_models(cx), 0));
         }
         this
     }
@@ -293,6 +315,51 @@ impl CommandView {
         }
     }
 
+    /// ⌘M: the models in use plus the current ones of each provider.
+    fn open_model_menu(&mut self, _: &PickModel, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.mode().model.clone();
+        let mut models = vec![current.clone()];
+        let known = live_models(cx);
+        for m in known {
+            if !models.contains(&m) {
+                models.push(m);
+            }
+        }
+        let selected = 0;
+        self.model_menu = Some((models, selected));
+        window.focus(&self.model_focus, cx);
+        cx.notify();
+    }
+
+    fn close_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_menu = None;
+        self.source.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Use this model for the mode (saved, like outil) and ask again.
+    fn choose_model(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.mode().id.clone();
+        log!("model for {id}: {model}");
+        let chosen = model.clone();
+        crate::live::update(cx, move |c| {
+            if let Some(m) = c.modes.iter_mut().find(|m| m.id == id) {
+                m.model = chosen;
+            }
+        });
+        // This view's copy of the settings, so the next request uses it.
+        let mut config = (*self.config).clone();
+        if let Some(m) = config.modes.get_mut(self.mode) {
+            m.model = model;
+        }
+        self.config = Arc::new(config);
+        self.close_model_menu(window, cx);
+        let text = self.text(cx);
+        if !text.trim().is_empty() {
+            self.run(text, cx);
+        }
+    }
+
     fn on_back(&mut self, _: &Back, _: &mut Window, cx: &mut Context<Self>) {
         self.cancel();
         cx.emit(CommandEvent::Back);
@@ -344,6 +411,75 @@ impl CommandView {
     }
 }
 
+/// Models to offer: those the modes use, then each provider's current ones.
+fn live_models(cx: &App) -> Vec<String> {
+    let mut models: Vec<String> = crate::live::current(cx).modes.iter().map(|m| m.model.clone()).collect();
+    for m in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-4-hydrogen", "gemini-4-neon"] {
+        if !models.iter().any(|x| x == m) {
+            models.push(m.to_string());
+        }
+    }
+    models.retain(|m| m != "test-echo");
+    models
+}
+
+impl CommandView {
+    fn render_model_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (models, selected) = self.model_menu.clone()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .key_context("ModelMenu")
+                .track_focus(&self.model_focus)
+                .on_action(cx.listener(|this, _: &ModelPrev, _, cx| {
+                    if let Some((_, i)) = &mut this.model_menu {
+                        *i = i.saturating_sub(1);
+                    }
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &ModelNext, _, cx| {
+                    if let Some((models, i)) = &mut this.model_menu {
+                        *i = (*i + 1).min(models.len().saturating_sub(1));
+                    }
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &ModelChoose, window, cx| {
+                    if let Some((models, i)) = this.model_menu.clone() {
+                        if let Some(model) = models.get(i) {
+                            this.choose_model(model.clone(), window, cx);
+                        }
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &ModelClose, window, cx| this.close_model_menu(window, cx)))
+                .absolute()
+                .right(px(12.))
+                .top(px(44.))
+                .w(px(260.))
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_lg()
+                .child(div().px_2().py_1().text_size(px(11.)).text_color(theme.muted_foreground).child("Model for this mode"))
+                .children(models.into_iter().enumerate().map(|(i, model)| {
+                    let chosen = model.clone();
+                    div()
+                        .id(("model", i))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_size(px(13.))
+                        .text_color(theme.popover_foreground)
+                        .when(i == selected, |d| d.bg(theme.list_active))
+                        .on_click(cx.listener(move |this, _, window, cx| this.choose_model(chosen.clone(), window, cx)))
+                        .child(model)
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
 fn diff_text(segments: &[diff::Segment]) -> StyledText {
     let mut text = String::new();
     let mut highlights = Vec::new();
@@ -384,6 +520,7 @@ fn diff_text(segments: &[diff::Segment]) -> StyledText {
 
 impl Render for CommandView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model_menu = self.render_model_menu(cx);
         let theme = cx.theme();
         let (muted, border, active) = (theme.muted_foreground, theme.border, theme.list_active);
         let modes: Vec<(usize, String)> =
@@ -404,6 +541,8 @@ impl Render for CommandView {
             .on_action(cx.listener(|this, _: &Mode3, _, cx| this.set_mode(2, cx)))
             .on_action(cx.listener(|this, _: &Mode4, _, cx| this.set_mode(3, cx)))
             .on_action(cx.listener(|this, _: &Mode5, _, cx| this.set_mode(4, cx)))
+            .on_action(cx.listener(Self::open_model_menu))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -428,7 +567,15 @@ impl Render for CommandView {
                             .on_click(cx.listener(move |this, _, _, cx| this.set_mode(i, cx)))
                             .child(format!("{title} ⌘{}", i + 1))
                     })))
-                    .child(div().text_size(px(11.)).text_color(muted).child(self.mode().model.clone())),
+                    .child(
+                        div()
+                            .id("model")
+                            .text_size(px(11.))
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_model_menu(&PickModel, window, cx)))
+                            .child(format!("{} ⌘M", self.mode().model)),
+                    ),
             )
             // The text.
             .child(
@@ -469,5 +616,7 @@ impl Render for CommandView {
                     })
                     .child(hint("Esc", if self.esc_closes { "Close" } else { "Back" }.into())),
             )
+            // Last, so it paints over the text field.
+            .when_some(model_menu, |d, menu| d.child(menu))
     }
 }

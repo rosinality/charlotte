@@ -185,14 +185,17 @@ fn close_and_paste(text: String, cx: &mut App) {
 
 fn open(opened: Opened, cx: &mut App) {
     log!("hotkey: open {:?} (frontmost before: {:?})", opened.intent, opened.frontmost);
-    let display = cx.primary_display();
+    // On the display under the mouse (else the main one), a little above the
+    // middle, like Spotlight.
+    let display = crate::mouse_display(cx).or_else(|| cx.primary_display());
     let screen = display.as_ref().map(|d| d.bounds());
     let size = size(px(WIDTH), px(HEIGHT));
-    let mut bounds = Bounds::centered(None, size, cx);
+    let mut bounds = Bounds::centered(display.as_ref().map(|d| d.id()), size, cx);
     if let Some(screen) = screen {
-        // A little above the middle, like Spotlight.
+        bounds.origin.x = screen.origin.x + (screen.size.width - size.width) / 2.;
         bounds.origin.y = screen.origin.y + (screen.size.height - size.height) * 0.3;
     }
+    let display_id = display.as_ref().map(|d| d.id());
     let sources = cx.global::<Sources>().0.clone();
     let previous = opened.frontmost.as_ref().map(|(_, pid)| *pid);
     let quiet = std::env::var_os("CHARLOTTE_QUIET").is_some();
@@ -213,6 +216,7 @@ fn open(opened: Opened, cx: &mut App) {
             focus: !quiet,
             show: true,
             window_background: background,
+            display_id,
             ..Default::default()
         },
         move |window, cx| {

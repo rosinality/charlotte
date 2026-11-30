@@ -67,6 +67,9 @@ pub fn rebuild_sources(cx: &mut App) {
 fn main() {
     log::init();
     log!("charlotte starting (pid {})", std::process::id());
+    // Korean wraps at spaces, not between syllables (vendor/gpui-pre). Must
+    // be set before any text is laid out: wrapped lines are cached.
+    LineWrapper::set_keep_all(true);
     let (config, config_ok) = config::Config::load();
     let config = Arc::new(config);
 
@@ -250,6 +253,51 @@ pub fn front_for_screenshot(window: &Window) {
         if !ns_window.is_null() {
             let _: () = msg_send![ns_window, orderFrontRegardless];
         }
+    }
+}
+
+/// The display the mouse is on. AppKit's mouse location has its origin at the
+/// bottom left of the main screen; GPUI's display bounds are top-left based.
+pub fn mouse_display(cx: &App) -> Option<std::rc::Rc<dyn PlatformDisplay>> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen};
+    let mtm = MainThreadMarker::new()?;
+    let mouse = NSEvent::mouseLocation();
+    let main_height = NSScreen::screens(mtm).firstObject()?.frame().size.height;
+    let point = point(px(mouse.x as f32), px((main_height - mouse.y) as f32));
+    cx.displays().into_iter().find(|d| d.bounds().contains(&point))
+}
+
+/// Give a window's title bar charlotte's light/dark setting (it otherwise
+/// follows macOS, so a Dark charlotte had a light title bar).
+pub fn sync_window_appearance(window: &Window, cx: &App) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let name = match live::current(cx).appearance.as_str() {
+        "dark" => Some("NSAppearanceNameDarkAqua"),
+        "light" => Some("NSAppearanceNameAqua"),
+        _ => None,
+    };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    // SAFETY: GPUI's live content view on the main thread; NSAppearance's
+    // appearanceNamed: with a system name, or nil to follow macOS.
+    unsafe {
+        let view = handle.ns_view.as_ptr() as *mut AnyObject;
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        let appearance: *mut AnyObject = match name {
+            Some(name) => {
+                let Some(class) = AnyClass::get(c"NSAppearance") else { return };
+                msg_send![class, appearanceNamed: &*NSString::from_str(name)]
+            }
+            None => std::ptr::null_mut(),
+        };
+        let _: () = msg_send![ns_window, setAppearance: appearance];
     }
 }
 
