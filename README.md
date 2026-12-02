@@ -79,9 +79,11 @@ Charlotte at Login (a LaunchAgent; only when running as Charlotte.app), and Quit
 Other apps can add their rows to the panel: type an app's keyword and a space
 ("pw github" for lisette). Each app carries out its own actions (copying a
 password never passes through Charlotte), and both sides check the other's
-code signature on every connection. The protocol, the `charlotte-provider`
-crate (`provider/`), a mock provider and `charlotte --check-provider <name>`
-are described in [docs/providers.md](docs/providers.md). Turn a provider off
+code signature on every connection. The protocol lives in its own crate,
+[charlotte-provider](https://github.com/rosinality/charlotte-provider), with
+a mock provider and the guide for adding an app
+([docs/providers.md](https://github.com/rosinality/charlotte-provider/blob/main/docs/providers.md)).
+`charlotte --check-provider <name>` checks a provider. Turn a provider off
 or change its keyword in `config.toml`:
 
 ```toml

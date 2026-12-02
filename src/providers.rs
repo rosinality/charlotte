@@ -1,5 +1,6 @@
 //! Other apps' rows in the panel: lisette's passwords and codes, and any app
-//! that speaks the provider protocol (`provider/`, `docs/providers.md`).
+//! that speaks the provider protocol (the charlotte-provider crate,
+//! github.com/rosinality/charlotte-provider).
 //!
 //! An app installs a manifest and listens on a socket. Typing its keyword
 //! and a space ("pw github") searches only that app; its rows come back with
