@@ -37,6 +37,10 @@ plist = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# Debug builds' screenshot hook (CHARLOTTE_SHOT): the panel captures its own window.
+objc2-core-foundation = { version = "0.3.2", features = ["CFString", "CFURL"] }
+objc2-core-graphics = { version = "0.3.2", features = ["CGImage", "CGWindow"] }
+objc2-image-io = { version = "0.3.2", features = ["CGImageDestination"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSFileManager", "NSArray", "NSDictionary", "NSValue", "NSData", "NSGeometry", "NSLocale"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSWorkspace", "NSResponder", "NSPasteboard", "NSPasteboardItem", "NSView", "NSWindow", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSEvent", "NSScreen", "NSAppearance"] }
 # API keys in the Keychain (charlotte's own items; outil's are copied over once).

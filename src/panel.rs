@@ -262,6 +262,7 @@ fn open(opened: Opened, cx: &mut App) {
         move |window, cx| {
             round_corners(window);
             apply_appearance(window, cx);
+            crate::shoot_later(window, cx);
             let panel = cx.new(|cx| Panel::new(sources, opened, window, cx));
             *slot.borrow_mut() = Some(panel.downgrade());
             // gpui-component's root paints the theme's opaque background under
@@ -1588,7 +1589,10 @@ impl Render for Panel {
         let theme = cx.theme();
         let (bg, border, muted) = (theme.background.opacity(opacity), theme.border, theme.muted_foreground);
         // A mode opened by its hotkey without Accessibility can't see the selection.
-        let needs_access = self.opened.intent.wants_selection() && !self.opened.trusted;
+        // CHARLOTTE_TEXT (tests, screenshots) stands in for the selection.
+        let needs_access = self.opened.intent.wants_selection()
+            && !self.opened.trusted
+            && std::env::var_os("CHARLOTTE_TEXT").is_none();
         let content = match &self.screen {
             Screen::Search => self.render_search(cx),
             Screen::Command(view, _) => view.clone().into_any_element(),

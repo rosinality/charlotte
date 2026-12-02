@@ -58,6 +58,7 @@ pub fn open(page: usize, cx: &mut App) {
         },
         move |window, cx| {
             crate::front_for_screenshot(window);
+            crate::shoot_later(window, cx);
             window.on_window_should_close(cx, |_, cx| {
                 cx.set_global(OpenSettings(None));
                 crate::hand_back_focus(cx);

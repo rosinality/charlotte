@@ -401,6 +401,80 @@ pub fn hand_back_focus(cx: &mut App) {
     .detach();
 }
 
+/// Debug builds, for the README's pictures: with CHARLOTTE_SHOT=<out.png>, a
+/// window captures itself CHARLOTTE_SHOT_MS (1500) after it opens and the app
+/// quits. A window may capture itself without Screen Recording, and the
+/// picture holds that window alone.
+pub fn shoot_later(window: &Window, cx: &mut App) {
+    #[cfg(debug_assertions)]
+    {
+        let Some(out) = std::env::var_os("CHARLOTTE_SHOT") else { return };
+        let ms = std::env::var("CHARLOTTE_SHOT_MS").ok().and_then(|n| n.parse().ok()).unwrap_or(1500);
+        let Some(id) = window_number(window) else { return };
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(ms)).await;
+            match shoot(id, &out.to_string_lossy()) {
+                Ok(()) => log!("shot: window {id} to {}", out.to_string_lossy()),
+                Err(e) => log!("shot: {e}"),
+            }
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = (window, cx);
+}
+
+#[cfg(debug_assertions)]
+fn window_number(window: &Window) -> Option<u32> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
+    // SAFETY: GPUI's live content view, on the main thread.
+    unsafe {
+        let view = handle.ns_view.as_ptr() as *mut AnyObject;
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return None;
+        }
+        let n: isize = msg_send![ns_window, windowNumber];
+        u32::try_from(n).ok()
+    }
+}
+
+#[cfg(debug_assertions)]
+#[allow(deprecated)]
+fn shoot(id: u32, out: &str) -> Result<(), String> {
+    use objc2_core_foundation::{CFString, CFURLPathStyle, CGPoint, CGRect, CGSize, CFURL};
+    use objc2_core_graphics::{CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption};
+    use objc2_image_io::CGImageDestination;
+    let null = CGRect::new(CGPoint::new(f64::INFINITY, f64::INFINITY), CGSize::new(0.0, 0.0));
+    let image = CGWindowListCreateImage(
+        null,
+        CGWindowListOption::OptionIncludingWindow,
+        id,
+        CGWindowImageOption::BoundsIgnoreFraming | CGWindowImageOption::BestResolution,
+    )
+    .ok_or("no image")?;
+    let url =
+        CFURL::with_file_system_path(None, Some(&CFString::from_str(out)), CFURLPathStyle::CFURLPOSIXPathStyle, false)
+            .ok_or("no url")?;
+    // SAFETY: a file URL, the PNG type, one image, no options.
+    let dest = unsafe { CGImageDestination::with_url(&url, &CFString::from_str("public.png"), 1, None) }
+        .ok_or("no destination")?;
+    // SAFETY: the image is a CGImage; no properties.
+    unsafe {
+        dest.add_image(&image, None);
+        if dest.finalize() {
+            Ok(())
+        } else {
+            Err("not written".into())
+        }
+    }
+}
+
 /// Screenshot runs (CHARLOTTE_FRONT): show a window above the others
 /// without taking focus. GPUI draws nothing into a fully covered window, so a
 /// window behind the terminal can't be captured.

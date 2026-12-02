@@ -168,8 +168,11 @@ pub fn stream(mode: &Mode, prompt: Prompt, tx: UnboundedSender<Event>) -> Stream
     let model = mode.model.trim().to_string();
     let effort = mode.effort.clone();
     std::thread::spawn(move || {
-        // Smoke tests: a model that streams the text back, no network.
-        if model == "test-echo" {
+        // Smoke tests: a model that streams the text back, no network. Debug
+        // builds also answer CHARLOTTE_ECHO_OUTPUT for any model (screenshots
+        // that show the real model's name).
+        let echo_any = cfg!(debug_assertions) && std::env::var_os("CHARLOTTE_ECHO_OUTPUT").is_some();
+        if model == "test-echo" || echo_any {
             // CHARLOTTE_ECHO_OUTPUT: answer this instead (to see a diff or notes).
             let text = std::env::var("CHARLOTTE_ECHO_OUTPUT").unwrap_or_else(|_| {
                 prompt.user.trim_start_matches("<text>\n").trim_end_matches("\n</text>").to_string()

@@ -1,8 +1,18 @@
-# charlotte
+<p align="center"><img src="docs/icon.png" width="160" alt="Charlotte's icon: a magpie in flight with a plum blossom, in Korean ink painting"></p>
 
-One quick-access window for macOS, in Rust on GPUI (via gpui-kit, as liane).
-The goal is to subsume Spotlight-style app launching and give outil, louise,
-lisette and liane one place to be reached from.
+<h1 align="center">Charlotte</h1>
+
+<p align="center">
+One quick-access panel for macOS: apps, files, System Settings, calculations, the dictionary,
+clipboard history, translation and proofreading, and rows from your other apps.
+</p>
+
+<p align="center"><img src="docs/screenshots/search.png" width="680" alt="The panel searching for “term”: Terminal, Toggle Dark Mode, System Information, a dictionary entry and a web search"></p>
+
+Charlotte takes Spotlight's place (⌘Space works once Spotlight's own shortcut is moved) and gives
+outil, louise, lisette and liane one place to be reached from. It is written in Rust on
+[GPUI](https://www.gpui.rs) (via gpui-kit). The magpie on its icon is the messenger bird of Korean
+painting: it carries what you ask to your other apps and brings their answers back.
 
 ```
 scripts/bundle.sh --install   # build dist/Charlotte.app, copy it to ~/Applications, launch it
@@ -44,6 +54,11 @@ Type to filter apps, commands and saved results. With an empty field, it lists w
 matches you open often and recently rank higher. You can type English, the Korean display name, or Spotlight's alternate names ("browser", 사파리). ↑ ↓ (or ⌃P ⌃N) choose, ↩ runs, and Esc or a click elsewhere closes. Choosing "Translate" or "Grammar" opens that mode with an empty field to type or paste into. To quit, search for "Quit Charlotte".
 
 **Modes** (outil's Translate and Grammar):
+
+<p align="center">
+<img src="docs/screenshots/grammar.png" width="49%" alt="Grammar mode: a sentence with its corrections shown as a word diff">
+<img src="docs/screenshots/translate.png" width="49%" alt="Translate mode: an English sentence translated into Korean">
+</p>
 
 | Key | |
 |---|---|
@@ -94,6 +109,18 @@ keyword = "pw"
 
 Charlotte.app is signed with the hardened runtime, so a provider that trusts
 its signature is talking to Charlotte's own code.
+
+<p align="center">
+<img src="docs/screenshots/provider.png" width="49%" alt="Rows from a password manager (the mock provider) with their keyboard shortcuts">
+<img src="docs/screenshots/actions.png" width="49%" alt="The ⌘K menu on a provider's row: Copy Password, Copy Username, Copy Code, Open">
+</p>
+<p align="center">
+<img src="docs/screenshots/louise.png" width="49%" alt="Typing “haru” and a message offers “Say to 하루”, a row from louise's manifest">
+</p>
+
+The pictures show the protocol's mock provider (made-up entries) and louise's
+static rows: an app can list rows in its manifest, so typing its keyword
+doesn't start it; ↩ does.
 
 ## Setup
 
@@ -152,6 +179,12 @@ CHARLOTTE_QUIET=1 CHARLOTTE_HOTKEY=ctrl+alt+shift+f12 ./target/release/charlotte
 This opens and closes the panel six times and logs the time to first render. For a mode, without the network:
 set `HOME` to a scratch folder whose config uses `model = "test-echo"`, then run
 `CHARLOTTE_QUIET=1 CHARLOTTE_TEXT="I has a pen." ./target/release/charlotte --show=grammar`.
+
+The README's pictures come from a debug build in a scratch `HOME`, which
+captures its own window (no Screen Recording needed, and nothing behind the
+panel ends up in the picture): `CHARLOTTE_SHOT=out.png` with
+`CHARLOTTE_QUERY`, `CHARLOTTE_MENU=1`, or `CHARLOTTE_TEXT` and
+`CHARLOTTE_ECHO_OUTPUT` for a mode.
 
 ## License
 
