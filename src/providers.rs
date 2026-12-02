@@ -19,6 +19,8 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long to wait for an app started with `open -g -b` to listen.
 const START_WAIT: Duration = Duration::from_secs(6);
+/// How long a run waits for a provider that says it is busy (starting up).
+const READY_WAIT: Duration = Duration::from_secs(10);
 
 /// The app last started for the panel, and when: some apps come to the front
 /// as they launch, even with `open -g`, and the panel takes focus back
@@ -156,13 +158,19 @@ pub fn disconnect_all() {
     *events().lock().unwrap() = None;
 }
 
+/// Whether the panel is connected to this provider now.
+pub fn is_connected(name: &str) -> bool {
+    existing(name).is_some()
+}
+
 fn existing(name: &str) -> Option<Arc<Client>> {
     connections().lock().unwrap().clients.get(name).filter(|c| c.is_alive()).cloned()
 }
 
 /// The open connection, else a new one (starting the app if it isn't
 /// running). Blocking: call it off the main thread.
-fn client(p: &Provider) -> Result<Arc<Client>, Error> {
+/// Connect to a provider; `start` starts the app when it isn't running.
+fn client(p: &Provider, start: bool) -> Result<Arc<Client>, Error> {
     let name = p.manifest.name.clone();
     if let Some(client) = existing(&name) {
         return Ok(client);
@@ -187,7 +195,7 @@ fn client(p: &Provider) -> Result<Arc<Client>, Error> {
     };
     let t = Instant::now();
     let client = match connect() {
-        Err(Error::NotRunning(_)) if !connections().lock().unwrap().started.contains(&name) => {
+        Err(Error::NotRunning(_)) if start && !connections().lock().unwrap().started.contains(&name) => {
             connections().lock().unwrap().started.push(name.clone());
             crate::log!("providers: starting {name}");
             *STARTED.lock().unwrap() = Some((p.manifest.bundle_id.clone(), Instant::now()));
@@ -223,10 +231,17 @@ fn client(p: &Provider) -> Result<Arc<Client>, Error> {
 /// Search a provider (blocking). Problems come back as one row saying so.
 pub fn search(p: &Provider, query: &str) -> Vec<Item> {
     let t = Instant::now();
-    let rows = client(p).and_then(|c| c.search(query, SEARCH_TIMEOUT));
+    // An app with static rows is started only to run one of them.
+    let start = p.manifest.static_rows.is_empty();
+    let rows = client(p, start).and_then(|c| c.search(query, SEARCH_TIMEOUT));
     match rows {
         Ok(rows) => {
             crate::log!("providers: {} rows from {} in {} ms", rows.len(), p.manifest.name, t.elapsed().as_millis());
+            items(p, rows)
+        }
+        Err(Error::NotRunning(_)) if !start => {
+            let rows = static_rows(p, query);
+            crate::log!("providers: {} isn't running: {} static rows", p.manifest.name, rows.len());
             items(p, rows)
         }
         Err(e) => {
@@ -234,6 +249,24 @@ pub fn search(p: &Provider, query: &str) -> Vec<Item> {
             vec![problem_row(p, &e)]
         }
     }
+}
+
+/// The manifest's rows for a query: the ones taking the typed text first,
+/// then the others whose titles match (all of them for an empty query).
+fn static_rows(p: &Provider, query: &str) -> Vec<Row> {
+    let query = query.trim();
+    let (templates, others): (Vec<&Row>, Vec<&Row>) = p.manifest.static_rows.iter().partition(|r| r.takes_query());
+    let mut rows: Vec<Row> =
+        if query.is_empty() { vec![] } else { templates.into_iter().map(|r| r.with_query(query)).collect() };
+    let mut q = crate::matcher::Query::new(query);
+    let mut matched: Vec<(u32, &Row)> = others
+        .into_iter()
+        .filter_map(|r| if query.is_empty() { Some((0, r)) } else { q.score(&r.title).map(|s| (s, r)) })
+        .collect();
+    // Stable: equal scores keep the manifest's order.
+    matched.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.extend(matched.into_iter().map(|(_, r)| r.clone()));
+    rows
 }
 
 fn problem_row(p: &Provider, e: &Error) -> Item {
@@ -300,7 +333,12 @@ impl ProviderAction {
 /// come by the reply: only a later one reports the action's outcome.
 pub fn run(a: &ProviderAction) -> Result<(Then, u64), String> {
     let p = all().into_iter().find(|p| p.manifest.name == a.provider).ok_or("the provider is gone")?;
-    let client = client(&p).map_err(|e| e.to_string())?;
+    let client = client(&p, true).map_err(|e| e.to_string())?;
+    // Just started for a static row: it answers `run` once it is ready.
+    let t = Instant::now();
+    while client.status() == charlotte_provider::Status::Busy && t.elapsed() < READY_WAIT {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let then = client.run(&a.row, &a.action, RUN_TIMEOUT).map_err(|e| e.to_string())?;
     Ok((then, client.pushes()))
 }
@@ -334,5 +372,35 @@ impl Source for Commands {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_rows_fill_and_filter() {
+        let row = |id: &str, title: &str, subtitle: &str| Row {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            icon: None,
+            actions: vec![charlotte_provider::Action { id: "run".into(), title: "Run".into(), shortcut: None }],
+        };
+        let mut manifest = Manifest::new("louise", "하루", "dev.example", "/tmp/x.sock".into(), "haru");
+        manifest.static_rows = vec![
+            row("cmd:settings", "Settings…", ""),
+            row("say:{query}", "Say to 하루", "{query}"),
+            row("cmd:log", "Show Log", ""),
+        ];
+        let p = Provider { manifest, keyword: "haru".into() };
+        let ids = |q: &str| static_rows(&p, q).into_iter().map(|r| r.id).collect::<Vec<_>>();
+        // Nothing typed: the commands, not the message.
+        assert_eq!(ids(""), ["cmd:settings", "cmd:log"]);
+        // The message first, then the commands that match.
+        assert_eq!(ids(" settings "), ["say:settings", "cmd:settings"]);
+        assert_eq!(ids("how was your day"), ["say:how was your day"]);
+        assert_eq!(static_rows(&p, "hi")[0].subtitle, "hi");
     }
 }

@@ -1013,6 +1013,14 @@ impl Panel {
     fn run_provider(&mut self, a: crate::providers::ProviderAction, window: &mut Window, cx: &mut Context<Self>) {
         log!("run {}", Action::Provider(a.clone()).log_label());
         let provider = a.provider.clone();
+        // A static row: the app starts first, which takes a moment.
+        if !crate::providers::is_connected(&provider) {
+            let title = crate::providers::title(&provider).unwrap_or_else(|| provider.clone());
+            if let Some(row) = self.items.get_mut(self.selected) {
+                row.subtitle = format!("Starting {title}…");
+                cx.notify();
+            }
+        }
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let result = cx

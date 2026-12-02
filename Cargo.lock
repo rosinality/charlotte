@@ -836,7 +836,7 @@ dependencies = [
 [[package]]
 name = "charlotte-provider"
 version = "0.1.0"
-source = "git+https://github.com/rosinality/charlotte-provider?rev=1d10dbe33164c09c5b1fd602e2908a1681435f99#1d10dbe33164c09c5b1fd602e2908a1681435f99"
+source = "git+https://github.com/rosinality/charlotte-provider?rev=77ab77613f3049e8b9abb9e133eafbd48a2eeaa4#77ab77613f3049e8b9abb9e133eafbd48a2eeaa4"
 dependencies = [
  "serde",
  "serde_json",

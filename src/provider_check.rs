@@ -29,6 +29,25 @@ impl Report {
     }
 }
 
+/// A row's icon and shortcuts.
+fn check_look(row: &charlotte_provider::Row, r: &mut Report) {
+    if let Some(icon) = &row.icon {
+        if !icon_known(icon) {
+            r.warn(format!("icon {icon:?} isn't a Lucide icon Charlotte has"));
+        }
+    }
+    for a in &row.actions {
+        if let Some(s) = &a.shortcut {
+            let s = s.to_lowercase();
+            if !(s.contains("cmd") || s.contains("ctrl") || s.contains("alt") || s.contains("opt")) {
+                r.fail(format!("shortcut {s:?} needs cmd, ctrl or alt"));
+            } else if RESERVED.contains(&s.as_str()) {
+                r.fail(format!("shortcut {s:?} is the panel's own"));
+            }
+        }
+    }
+}
+
 /// Panel keys a provider's shortcut must not take.
 const RESERVED: [&str; 6] = ["cmd+k", "cmd+enter", "cmd+,", "cmd+y", "cmd+a", "cmd+c"];
 
@@ -79,6 +98,17 @@ pub fn main(args: &[String]) -> i32 {
     }
     if manifest.name != *name {
         r.fail(format!("manifest name {:?} doesn't match its file name", manifest.name));
+    }
+    if !manifest.static_rows.is_empty() {
+        // Their shape was checked as the manifest was read.
+        let takes = manifest.static_rows.iter().filter(|row| row.takes_query()).count();
+        r.ok(format!(
+            "{} static rows ({takes} take the typed text): shown while the app isn't running",
+            manifest.static_rows.len()
+        ));
+        for row in &manifest.static_rows {
+            check_look(row, &mut r);
+        }
     }
 
     // The socket and its folder: this user's only.
@@ -176,21 +206,7 @@ pub fn main(args: &[String]) -> i32 {
                     if !ids.insert(&row.id) {
                         r.fail(format!("row id {:?} appears twice", row.id));
                     }
-                    if let Some(icon) = &row.icon {
-                        if !icon_known(icon) {
-                            r.warn(format!("icon {icon:?} isn't a Lucide icon Charlotte has"));
-                        }
-                    }
-                    for a in &row.actions {
-                        if let Some(s) = &a.shortcut {
-                            let s = s.to_lowercase();
-                            if !(s.contains("cmd") || s.contains("ctrl") || s.contains("alt") || s.contains("opt")) {
-                                r.fail(format!("shortcut {s:?} needs cmd, ctrl or alt"));
-                            } else if RESERVED.contains(&s.as_str()) {
-                                r.fail(format!("shortcut {s:?} is the panel's own"));
-                            }
-                        }
-                    }
+                    check_look(row, &mut r);
                 }
                 if first_row.is_none() {
                     first_row = rows.into_iter().next();

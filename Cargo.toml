@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # The provider protocol, shared with the apps (lisette, louise): change it there first.
-charlotte-provider = { git = "https://github.com/rosinality/charlotte-provider", rev = "1d10dbe33164c09c5b1fd602e2908a1681435f99" }
+charlotte-provider = { git = "https://github.com/rosinality/charlotte-provider", rev = "77ab77613f3049e8b9abb9e133eafbd48a2eeaa4" }
 # GPUI comes through GPUI Kit (same pin as liane); main.rs aliases it as `gpui`.
 gpui-kit = { version = "0.10", default-features = false, features = ["component", "assets"] }
 global-hotkey = "0.10"
