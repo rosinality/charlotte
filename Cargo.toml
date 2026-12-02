@@ -3,6 +3,7 @@ name = "charlotte"
 version = "0.1.0"
 edition = "2021"
 description = "One quick-access window for macOS: launch apps, and later ask outil, louise, lisette and liane"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace]

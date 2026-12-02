@@ -152,3 +152,9 @@ CHARLOTTE_QUIET=1 CHARLOTTE_HOTKEY=ctrl+alt+shift+f12 ./target/release/charlotte
 This opens and closes the panel six times and logs the time to first render. For a mode, without the network:
 set `HOME` to a scratch folder whose config uses `model = "test-echo"`, then run
 `CHARLOTTE_QUIET=1 CHARLOTTE_TEXT="I has a pen." ./target/release/charlotte --show=grammar`.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE)
+or the [MIT license](LICENSE-MIT), at your option. `vendor/gpui-pre` is
+Zed's GPUI, under its own Apache-2.0 licence.
