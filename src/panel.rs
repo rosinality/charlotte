@@ -489,7 +489,10 @@ impl Panel {
                 // Focus went to another app (a click elsewhere): leave it there.
                 let holding = this.hold_open.as_ref().is_some_and(|(t, _, _)| t.elapsed() < HOLD_OPEN);
                 if this.was_active && !active && !holding {
-                    this.dismiss(false, window, cx);
+                    match crate::providers::starting() {
+                        Some(app) => this.refocus_if_taken_by(app, window, cx),
+                        None => this.dismiss(false, window, cx),
+                    }
                 }
                 this.was_active = active;
             }),
@@ -893,6 +896,37 @@ impl Panel {
             timer(150).await;
             crate::selection::send_paste();
             log!("paste: pasted into pid {pid}");
+        })
+        .detach();
+    }
+
+    /// The panel lost focus while a provider app was starting. If that app
+    /// took it (some come to the front as they launch), take it back and
+    /// keep the panel; if the user went to another app, close as usual.
+    fn refocus_if_taken_by(&mut self, app: String, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            // The frontmost app changes just after the panel resigns.
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let taken = crate::frontmost_bundle_id().as_deref() == Some(app.as_str());
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if window.is_window_active() {
+                        return;
+                    }
+                    if taken {
+                        log!("panel: the provider app took focus as it started; taking it back");
+                        cx.activate(true);
+                        window.activate_window();
+                    } else {
+                        log!(
+                            "panel: focus went to another app while a provider started ({:?})",
+                            crate::frontmost_app().map(|a| a.0)
+                        );
+                        this.dismiss(false, window, cx);
+                    }
+                })
+            });
         })
         .detach();
     }

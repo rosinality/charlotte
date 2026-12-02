@@ -490,6 +490,17 @@ pub fn activate_pid(pid: i32) {
 }
 
 /// The frontmost app's name and pid, as macOS sees it.
+/// The frontmost app's bundle identifier.
+pub fn frontmost_bundle_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        app.bundleIdentifier().map(|id| id.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 pub fn frontmost_app() -> Option<(String, i32)> {
     #[cfg(target_os = "macos")]
     {

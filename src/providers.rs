@@ -20,6 +20,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long to wait for an app started with `open -g -b` to listen.
 const START_WAIT: Duration = Duration::from_secs(6);
 
+/// The app last started for the panel, and when: some apps come to the front
+/// as they launch, even with `open -g`, and the panel takes focus back
+/// ([`starting`]).
+static STARTED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// The bundle id of an app started in the last few seconds (it may still
+/// come to the front).
+pub fn starting() -> Option<String> {
+    let started = STARTED.lock().unwrap();
+    started.as_ref().filter(|(_, at)| at.elapsed() < START_WAIT + Duration::from_secs(4)).map(|(id, _)| id.clone())
+}
+
 /// A provider as the panel uses it: its manifest and the keyword in effect.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Provider {
@@ -178,6 +190,7 @@ fn client(p: &Provider) -> Result<Arc<Client>, Error> {
         Err(Error::NotRunning(_)) if !connections().lock().unwrap().started.contains(&name) => {
             connections().lock().unwrap().started.push(name.clone());
             crate::log!("providers: starting {name}");
+            *STARTED.lock().unwrap() = Some((p.manifest.bundle_id.clone(), Instant::now()));
             let opened = std::process::Command::new("/usr/bin/open")
                 .args(["-g", "-b", &p.manifest.bundle_id])
                 .stderr(std::process::Stdio::null())
